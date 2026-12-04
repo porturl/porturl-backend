@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.12.0](https://github.com/porturl/porturl-backend/compare/v0.11.0...v0.12.0) (2026-12-04)
+
+
+### Features
+
+* add build information ([5898a85](https://github.com/porturl/porturl-backend/commit/5898a859e4923aaa184ea16f7dfcf6ab7fd8f1bc))
+* filter roles (hide keycloak internal) ([1198d98](https://github.com/porturl/porturl-backend/commit/1198d982ca2c075a38dac80b5e8592f1aa640b2f))
+* support react admin paging ([004b376](https://github.com/porturl/porturl-backend/commit/004b3766f6ccf713488d5228f249ec23be67b6df))
+
+
+### Bug Fixes
+
+* **deps:** bump actions/setup-java from 5.2.0 to 5.4.0 ([#197](https://github.com/porturl/porturl-backend/issues/197)) ([33b75c0](https://github.com/porturl/porturl-backend/commit/33b75c09dba9564d705490da7a50d567dfaa8518))
+* **deps:** bump docker/build-push-action from 7.1.0 to 7.2.0 ([#170](https://github.com/porturl/porturl-backend/issues/170)) ([866e297](https://github.com/porturl/porturl-backend/commit/866e29706ca0a5afc7c8e66f226b71685cc6b332))
+* **deps:** bump docker/build-push-action from 7.2.0 to 7.3.0 ([#200](https://github.com/porturl/porturl-backend/issues/200)) ([c014090](https://github.com/porturl/porturl-backend/commit/c014090ebcd0d48b75bd0c4b94892495b0ab9cb2))
+* **deps:** bump docker/login-action from 4.1.0 to 4.2.0 ([#174](https://github.com/porturl/porturl-backend/issues/174)) ([a892477](https://github.com/porturl/porturl-backend/commit/a892477548d28e3348a82f59e9ed2e5bd62b1805))
+* **deps:** bump docker/login-action from 4.2.0 to 4.6.0 ([#213](https://github.com/porturl/porturl-backend/issues/213)) ([e9b8c2b](https://github.com/porturl/porturl-backend/commit/e9b8c2bd680e67f7256f649f90aadf4eda042613))
+* **deps:** bump docker/setup-buildx-action from 4.0.0 to 4.1.0 ([#171](https://github.com/porturl/porturl-backend/issues/171)) ([4ed6141](https://github.com/porturl/porturl-backend/commit/4ed6141309a60e65eb14f465872bcf3b5b2c0b89))
+* **deps:** bump docker/setup-qemu-action from 4.0.0 to 4.1.0 ([#173](https://github.com/porturl/porturl-backend/issues/173)) ([2b61df0](https://github.com/porturl/porturl-backend/commit/2b61df0cb3e4734ed1bd41469ac0708c69a18dc3))
+* **deps:** bump docker/setup-qemu-action from 4.1.0 to 4.2.0 ([#211](https://github.com/porturl/porturl-backend/issues/211)) ([be76d89](https://github.com/porturl/porturl-backend/commit/be76d896b74f35718ac42b6549928984b211bc4a))
+* **deps:** bump graalvm/setup-graalvm from 1.5.2 to 1.5.3 ([#158](https://github.com/porturl/porturl-backend/issues/158)) ([69db4fe](https://github.com/porturl/porturl-backend/commit/69db4fe87056c7304340c069f9a7f71456756a11))
+* **deps:** bump graalvm/setup-graalvm from 1.5.3 to 1.5.4 ([#179](https://github.com/porturl/porturl-backend/issues/179)) ([8158bef](https://github.com/porturl/porturl-backend/commit/8158bef429411aebea19ddb91a8407a4101e3e90))
+* **deps:** bump graalvm/setup-graalvm from 1.5.4 to 1.5.6 ([#188](https://github.com/porturl/porturl-backend/issues/188)) ([5bb6e8c](https://github.com/porturl/porturl-backend/commit/5bb6e8c175be6e241dadb726a6ce50f90505f62d))
+* **deps:** bump graalvm/setup-graalvm from 1.5.6 to 1.6.0 ([#198](https://github.com/porturl/porturl-backend/issues/198)) ([7ceb669](https://github.com/porturl/porturl-backend/commit/7ceb6698ca74a438b0dcbe6abb8fa15e84be3874))
+* **deps:** bump graalvm/setup-graalvm from 1.6.0 to 1.6.3 ([#204](https://github.com/porturl/porturl-backend/issues/204)) ([c1f9e6a](https://github.com/porturl/porturl-backend/commit/c1f9e6a3f41b2219c603e1cc048a6dd9a2a2e26c))
+* **deps:** bump gradle-wrapper from 9.5.0 to 9.5.1 ([#168](https://github.com/porturl/porturl-backend/issues/168)) ([e607ce2](https://github.com/porturl/porturl-backend/commit/e607ce2b58d26e40f01b316a59c407dd7b7c9155))
+* **deps:** bump gradle-wrapper from 9.5.1 to 9.6.1 ([#194](https://github.com/porturl/porturl-backend/issues/194)) ([92b63f6](https://github.com/porturl/porturl-backend/commit/92b63f63d2b2dc1b650e37aab0b83dc045a12d42))
+* **deps:** bump io.opentelemetry.instrumentation:opentelemetry-logback-appender-1.0 ([#191](https://github.com/porturl/porturl-backend/issues/191)) ([5954138](https://github.com/porturl/porturl-backend/commit/59541388bab16a459712c2bf4a455b04240771b7))
+* **deps:** bump io.swagger.core.v3:swagger-annotations ([#169](https://github.com/porturl/porturl-backend/issues/169)) ([869810f](https://github.com/porturl/porturl-backend/commit/869810f87454a3e0d72064b479c38f41831b1a9a))
+* **deps:** bump io.swagger.core.v3:swagger-annotations ([#183](https://github.com/porturl/porturl-backend/issues/183)) ([07471bc](https://github.com/porturl/porturl-backend/commit/07471bc6714400ddb394e6f3f6ffb0462b1e2b7f))
+* **deps:** bump logback from 1.5.32 to 1.5.34 ([#180](https://github.com/porturl/porturl-backend/issues/180)) ([fb2ea03](https://github.com/porturl/porturl-backend/commit/fb2ea03bce8e495ce90039921ef1a342eac5174e))
+* **deps:** bump logback from 1.5.34 to 1.5.38 ([#203](https://github.com/porturl/porturl-backend/issues/203)) ([402c2cd](https://github.com/porturl/porturl-backend/commit/402c2cd3fb2d5358a4390d614996e71eb2d0e65b))
+* **deps:** bump madrapps/jacoco-report from 1.7.2 to 1.8.0 ([#181](https://github.com/porturl/porturl-backend/issues/181)) ([ee78331](https://github.com/porturl/porturl-backend/commit/ee78331e473e013d2d74c55d9581058fba211611))
+* **deps:** bump org.graalvm.buildtools.native from 1.1.0 to 1.1.2 ([#187](https://github.com/porturl/porturl-backend/issues/187)) ([593fb90](https://github.com/porturl/porturl-backend/commit/593fb9054e2571a48b40bfe92b76abba7f8791d6))
+* **deps:** bump org.openapi.generator from 7.22.0 to 7.23.0 ([#192](https://github.com/porturl/porturl-backend/issues/192)) ([766c194](https://github.com/porturl/porturl-backend/commit/766c194b0962ee98f9c9d58206a571b7cef19f1b))
+* **deps:** bump org.sonarqube from 7.3.0.8198 to 7.3.1.8318 ([#182](https://github.com/porturl/porturl-backend/issues/182)) ([09465ef](https://github.com/porturl/porturl-backend/commit/09465efe867bc18cb69f5a89bf02869261e535e5))
+* **deps:** bump org.springframework.boot from 4.0.6 to 4.1.0 ([#189](https://github.com/porturl/porturl-backend/issues/189)) ([b5ebbf4](https://github.com/porturl/porturl-backend/commit/b5ebbf44d6757c509df31a91250df1ef7e642de1))
+* **deps:** bump org.springframework.cloud:spring-cloud-dependencies ([#193](https://github.com/porturl/porturl-backend/issues/193)) ([33dcd61](https://github.com/porturl/porturl-backend/commit/33dcd61cba6f1bf1087cd6a62417cb14725f54dd))
+* set allowed and exposed headers ([0f4f53a](https://github.com/porturl/porturl-backend/commit/0f4f53a56ad01ab0d7d8a3415393b17599f9cb01))
+* unit tests ([46b4400](https://github.com/porturl/porturl-backend/commit/46b44003195e5bceda7ab596acd45c4fe7732982))
+* workarounds for react admin frontend to work ([999b71d](https://github.com/porturl/porturl-backend/commit/999b71d3ff342120ac5503a48db0191dd32f5ca7))
+
 ## [0.11.0](https://github.com/porturl/porturl-backend/compare/v0.10.0...v0.11.0) (2026-02-28)
 
 
