@@ -1,30 +1,30 @@
 [versions]
 # Plugin Versions
-springBoot = "4.1.0"
-springCloud = "2025.1.2"
+springBoot = "4.2.0"
+springCloud = "2026.0.0"
 springDependencyManagement = "1.1.7"
-graalvmBuildtools = "1.1.2"
-versionsPlugin = "0.54.0"
-sonarqube = "7.3.1.8318"
-openapi-generator = "7.23.0"
+graalvmBuildtools = "1.1.20"
+versionsPlugin = "0.67.0"
+sonarqube = "7.6.0.18749"
+openapi-generator = "7.28.0"
 
-springdocOpenApi = "3.0.3"
+springdocOpenApi = "3.2.1"
 
 # Dependency Versions
-lombok = "1.18.46"
-logback = "1.5.38"
-logbackAccess = "2.0.12"
+lombok = "1.18.48"
+logback = "1.6.8"
+logbackAccess = "2.0.16"
 logbackContrib = "0.1.5"
 logstashEncoder = "9.0"
-otelLogbackAppender = "2.29.0-alpha"
-h2 = "2.4.240"
+otelLogbackAppender = "2.34.0-alpha"
+h2 = "2.5.252"
 
-keycloak = "26.0.9"
+keycloak = "26.0.13"
 jakarta-validation = "3.1.1"
-swagger-annotations = "2.2.51"
-caffeine = "3.2.4"
+swagger-annotations = "3.0.0"
+caffeine = "3.3.1"
 testcontainers = "2.0.5"
-testcontainers-keycloak = "4.2.1"
+testcontainers-keycloak = "4.4.1"
 testcontainers-junit-jupiter = "1.21.4"
 
 [libraries]
@@ -89,7 +89,7 @@ swagger-annotations = { module = "io.swagger.core.v3:swagger-annotations", versi
 spring-boot = { id = "org.springframework.boot", version.ref = "springBoot" }
 spring-dependency-management = { id = "io.spring.dependency-management", version.ref = "springDependencyManagement" }
 graalvm-native = { id = "org.graalvm.buildtools.native", version.ref = "graalvmBuildtools" }
-benmanes-versions = { id = "com.github.ben-manes.versions", version.ref = "versionsPlugin" }
+benmanes-versions = { id = "io.github.ben-manes.versions", version.ref = "versionsPlugin" }
 sonarqube = { id = "org.sonarqube", version.ref = "sonarqube" }
 openapi-generator = { id = "org.openapi.generator", version.ref = "openapi-generator" }
 
