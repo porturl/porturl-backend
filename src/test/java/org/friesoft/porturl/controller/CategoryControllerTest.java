@@ -1,38 +1,34 @@
 package org.friesoft.porturl.controller;
 
 import org.friesoft.porturl.dto.Category;
+import org.friesoft.porturl.dto.UpdateCategorySortModeRequest;
 import org.friesoft.porturl.security.CustomGrantedAuthoritiesExtractor;
-import org.friesoft.porturl.service.ApplicationService;
 import org.friesoft.porturl.service.CategoryService;
-import org.friesoft.porturl.repositories.CategoryRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-import static org.mockito.Mockito.*;
-import org.springframework.dao.DataIntegrityViolationException;
-import java.util.Optional;
 
 @WebMvcTest(CategoryController.class)
 class CategoryControllerTest {
 
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     private CategoryService categoryService;
-
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    private ApplicationService applicationService;
-
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    private CategoryRepository categoryRepository;
 
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     private CustomGrantedAuthoritiesExtractor customGrantedAuthoritiesExtractor;
@@ -42,7 +38,7 @@ class CategoryControllerTest {
 
     @Test
     void getCategories_returnsOk() throws Exception {
-        when(categoryService.getVisibleCategories(any(), any()))
+        when(categoryService.getVisibleCategories(any(), any(), anyBoolean()))
                 .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of()));
 
         mockMvc.perform(get("/api/categories")
@@ -52,16 +48,11 @@ class CategoryControllerTest {
 
     @Test
     void findCategoryById_returnsCategory() throws Exception {
-        org.friesoft.porturl.entities.Category entity = new org.friesoft.porturl.entities.Category();
-        entity.setId(1L);
-        entity.setName("Test");
-
         Category dto = new Category();
         dto.setId(1L);
         dto.setName("Test");
 
-        when(categoryRepository.findById(1L)).thenReturn(Optional.of(entity));
-        when(categoryService.mapToDto(entity)).thenReturn(dto);
+        when(categoryService.findCategoryByIdForCurrentUser(1L)).thenReturn(dto);
 
         mockMvc.perform(get("/api/categories/1")
                 .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
@@ -70,7 +61,8 @@ class CategoryControllerTest {
 
     @Test
     void findCategoryById_returnsNotFound() throws Exception {
-        when(categoryRepository.findById(1L)).thenReturn(Optional.empty());
+        when(categoryService.findCategoryByIdForCurrentUser(1L))
+                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found"));
 
         mockMvc.perform(get("/api/categories/1")
                 .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
@@ -86,13 +78,7 @@ class CategoryControllerTest {
         responseDto.setId(1L);
         responseDto.setName("New Cat");
 
-        when(categoryRepository.findMaxSortOrder()).thenReturn(5);
-        when(categoryRepository.save(any())).thenAnswer(invocation -> {
-            org.friesoft.porturl.entities.Category c = invocation.getArgument(0);
-            c.setId(1L);
-            return c;
-        });
-        when(categoryService.mapToDto(any())).thenReturn(responseDto);
+        when(categoryService.createCategoryForCurrentUser(any())).thenReturn(responseDto);
 
         mockMvc.perform(post("/api/categories")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -106,7 +92,8 @@ class CategoryControllerTest {
         Category requestDto = new Category();
         requestDto.setName("New Cat");
 
-        when(categoryRepository.save(any())).thenThrow(new DataIntegrityViolationException("Conflict"));
+        when(categoryService.createCategoryForCurrentUser(any()))
+                .thenThrow(new DataIntegrityViolationException("Conflict"));
 
         mockMvc.perform(post("/api/categories")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -117,25 +104,17 @@ class CategoryControllerTest {
 
     @Test
     void updateCategory_success() throws Exception {
-        org.friesoft.porturl.entities.Category existing = new org.friesoft.porturl.entities.Category();
-        existing.setId(1L);
-        existing.setName("Old");
-
         Category updateDto = new Category();
         updateDto.setName("New");
         updateDto.setApplicationSortMode(Category.ApplicationSortModeEnum.CUSTOM);
 
-        when(categoryRepository.findById(1L)).thenReturn(Optional.of(existing));
-        when(categoryRepository.saveAndFlush(any())).thenReturn(existing);
-        when(categoryService.mapToDto(any())).thenReturn(updateDto);
+        when(categoryService.updateCategoryForCurrentUser(eq(1L), any())).thenReturn(updateDto);
 
         mockMvc.perform(put("/api/categories/1")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(updateDto))
                 .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
                 .andExpect(status().isOk());
-
-        verify(applicationService).enforceApplicationSortOrder(existing);
     }
 
     @Test
@@ -143,7 +122,8 @@ class CategoryControllerTest {
         Category updateDto = new Category();
         updateDto.setName("New");
 
-        when(categoryRepository.findById(1L)).thenReturn(Optional.empty());
+        when(categoryService.updateCategoryForCurrentUser(eq(1L), any()))
+                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found"));
 
         mockMvc.perform(put("/api/categories/1")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -158,34 +138,28 @@ class CategoryControllerTest {
         req.setId(1L);
         req.setSortOrder(2);
 
-        org.friesoft.porturl.entities.Category cat = new org.friesoft.porturl.entities.Category();
-        cat.setId(1L);
-
-        when(categoryRepository.findById(1L)).thenReturn(Optional.of(cat));
-
         mockMvc.perform(post("/api/categories/reorder")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(List.of(req)))
-                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
                 .andExpect(status().isOk());
 
-        verify(categoryRepository).save(cat);
+        verify(categoryService).reorderCategories(any());
     }
 
     @Test
     void deleteCategory_success() throws Exception {
-        when(categoryRepository.existsById(1L)).thenReturn(true);
-
         mockMvc.perform(delete("/api/categories/1")
                 .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
                 .andExpect(status().isOk());
 
-        verify(categoryRepository).deleteById(1L);
+        verify(categoryService).deleteCategoryForCurrentUser(1L);
     }
 
     @Test
     void deleteCategory_notFound() throws Exception {
-        when(categoryRepository.existsById(1L)).thenReturn(false);
+        doThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found"))
+                .when(categoryService).deleteCategoryForCurrentUser(1L);
 
         mockMvc.perform(delete("/api/categories/1")
                 .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
@@ -203,12 +177,44 @@ class CategoryControllerTest {
 
     @Test
     void reorderApplicationsInCategory_success() throws Exception {
+        Category updated = new Category();
+        updated.setId(1L);
+        updated.setApplicationSortMode(Category.ApplicationSortModeEnum.CUSTOM);
+        when(categoryService.reorderApplicationsInCategory(1L, List.of(1L, 2L, 3L))).thenReturn(updated);
+
         mockMvc.perform(post("/api/categories/1/applications/reorder")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("[1, 2, 3]")
-                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
                 .andExpect(status().isOk());
 
         verify(categoryService).reorderApplicationsInCategory(1L, List.of(1L, 2L, 3L));
+    }
+
+    @Test
+    void updateCategorySortMode_success() throws Exception {
+        UpdateCategorySortModeRequest req = new UpdateCategorySortModeRequest();
+        req.setApplicationSortMode(UpdateCategorySortModeRequest.ApplicationSortModeEnum.CUSTOM);
+
+        Category updated = new Category();
+        updated.setId(1L);
+        updated.setApplicationSortMode(Category.ApplicationSortModeEnum.CUSTOM);
+        when(categoryService.updateCategorySortMode(1L, org.friesoft.porturl.entities.Category.SortMode.CUSTOM))
+                .thenReturn(updated);
+
+        mockMvc.perform(put("/api/categories/1/sort-mode")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(req))
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void resetUserLayout_returnsNoContent() throws Exception {
+        mockMvc.perform(post("/api/layout/reset")
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER"))))
+                .andExpect(status().isNoContent());
+
+        verify(categoryService).resetUserLayout();
     }
 }

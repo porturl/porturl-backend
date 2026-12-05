@@ -6,10 +6,13 @@ import org.friesoft.porturl.config.PorturlProperties;
 import org.friesoft.porturl.controller.exceptions.ApplicationNotFoundException;
 import org.friesoft.porturl.dto.MoveApplicationRequest;
 import org.friesoft.porturl.entities.Application;
+import org.friesoft.porturl.entities.ApplicationCategoryLink;
 import org.friesoft.porturl.entities.Category;
 import org.friesoft.porturl.entities.User;
+import org.friesoft.porturl.repositories.ApplicationCategoryLinkRepository;
 import org.friesoft.porturl.repositories.ApplicationRepository;
 import org.friesoft.porturl.repositories.CategoryRepository;
+import org.friesoft.porturl.repositories.UserApplicationPlacementRepository;
 import org.friesoft.porturl.repositories.UserRepository;
 import org.friesoft.porturl.util.NaturalOrderComparator;
 import org.keycloak.admin.client.Keycloak;
@@ -35,7 +38,10 @@ public class ApplicationService {
 
     private final ApplicationRepository applicationRepository;
     private final CategoryRepository categoryRepository;
+    private final ApplicationCategoryLinkRepository linkRepository;
+    private final UserApplicationPlacementRepository placementRepository;
     private final UserRepository userRepository;
+    private final UserLayoutService userLayoutService;
     private final PorturlProperties properties;
     private final Keycloak keycloakAdminClient;
     private final Keycloak masterKeycloakAdminClient;
@@ -43,14 +49,20 @@ public class ApplicationService {
 
     public ApplicationService(ApplicationRepository applicationRepository,
             CategoryRepository categoryRepository,
+            ApplicationCategoryLinkRepository linkRepository,
+            UserApplicationPlacementRepository placementRepository,
             UserRepository userRepository,
+            UserLayoutService userLayoutService,
             PorturlProperties properties,
             @org.springframework.beans.factory.annotation.Qualifier("keycloakAdmin") Keycloak keycloakAdminClient,
             @org.springframework.beans.factory.annotation.Qualifier("masterKeycloakAdmin") Keycloak masterKeycloakAdminClient,
             EntityManager entityManager) {
         this.applicationRepository = applicationRepository;
         this.categoryRepository = categoryRepository;
+        this.linkRepository = linkRepository;
+        this.placementRepository = placementRepository;
         this.userRepository = userRepository;
+        this.userLayoutService = userLayoutService;
         this.properties = properties;
         this.keycloakAdminClient = keycloakAdminClient;
         this.masterKeycloakAdminClient = masterKeycloakAdminClient;
@@ -60,7 +72,7 @@ public class ApplicationService {
     public Page<org.friesoft.porturl.dto.ApplicationWithRolesDto> getApplicationsForCurrentUser(Pageable pageable,
             String q) {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        boolean isAdmin = auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
+        boolean isAdmin = auth != null && auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
 
         List<Application> allApps = applicationRepository.findAll();
         List<org.friesoft.porturl.dto.ApplicationWithRolesDto> dtos = allApps.stream()
@@ -68,6 +80,8 @@ public class ApplicationService {
                 .filter(app -> {
                     if (isAdmin)
                         return true;
+                    if (auth == null)
+                        return false;
                     String accessRole = "APP_" + app.getName().toUpperCase().replaceAll("\\s+", "_") + "_ACCESS";
                     return auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals(accessRole));
                 })
@@ -97,17 +111,25 @@ public class ApplicationService {
         app.setClientId(request.getClientId());
         app.setRealm(request.getRealm());
 
-        if (request.getCategories() != null) {
-            List<Category> categories = categoryRepository.findAllById(request.getCategories().stream()
-                    .map(org.friesoft.porturl.dto.Category::getId).collect(Collectors.toList()));
-            app.setCategories(categories);
+        Application savedApp = applicationRepository.save(app);
+
+        if (request.getCategories() != null && !request.getCategories().isEmpty()) {
+            List<Long> catIds = request.getCategories().stream()
+                    .map(org.friesoft.porturl.dto.Category::getId)
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .collect(Collectors.toList());
+            List<Category> categories = categoryRepository.findAllById(catIds).stream()
+                    .filter(c -> !c.isPersonal())
+                    .collect(Collectors.toList());
             for (Category category : categories) {
-                category.getApplications().add(app);
-                enforceApplicationSortOrder(category);
+                Integer maxOrder = linkRepository.findMaxSortOrderByCategoryId(category.getId());
+                int nextOrder = maxOrder != null ? maxOrder + 1 : 0;
+                linkRepository.save(new ApplicationCategoryLink(category, savedApp, nextOrder));
+                enforceGlobalApplicationSortOrder(category);
             }
         }
 
-        Application savedApp = applicationRepository.save(app);
         createAccessRole(savedApp);
         if (request.getClientId() != null && !request.getClientId().isBlank() && request.getRoles() != null) {
             createClientRoles(savedApp, request.getRoles());
@@ -117,83 +139,117 @@ public class ApplicationService {
 
     @Transactional
     public Application updateApplication(Long id, org.friesoft.porturl.dto.ApplicationUpdateRequest request) {
-        Application updatedApplication = applicationRepository.findById(id)
-                .map(application -> {
-                    application.setName(request.getName());
-                    application.setUrl(request.getUrl());
-                    application.setIcon(request.getIcon());
-                    application.setClientId(request.getClientId());
-                    application.setRealm(request.getRealm());
-
-                    if (request.getCategories() != null) {
-                        Set<Long> incomingCatIds = request.getCategories().stream()
-                                .map(org.friesoft.porturl.dto.Category::getId)
-                                .collect(Collectors.toSet());
-
-                        // Remove from old categories
-                        application.getCategories().forEach(cat -> {
-                            if (!incomingCatIds.contains(cat.getId())) {
-                                cat.getApplications().remove(application);
-                            }
-                        });
-                        application.getCategories().removeIf(cat -> !incomingCatIds.contains(cat.getId()));
-
-                        // Add to new categories
-                        incomingCatIds.forEach(catId -> {
-                            if (application.getCategories().stream().noneMatch(c -> c.getId().equals(catId))) {
-                                Category managedCategory = categoryRepository.findById(catId)
-                                        .orElseThrow(() -> new RuntimeException("Category not found"));
-                                managedCategory.getApplications().add(application);
-                                application.getCategories().add(managedCategory);
-                                enforceApplicationSortOrder(managedCategory);
-                            }
-                        });
-                    }
-                    return applicationRepository.save(application);
-                })
+        Application application = applicationRepository.findById(id)
                 .orElseThrow(() -> new ApplicationNotFoundException(id));
+
+        application.setName(request.getName());
+        application.setUrl(request.getUrl());
+        application.setIcon(request.getIcon());
+        application.setClientId(request.getClientId());
+        application.setRealm(request.getRealm());
+
+        Application savedApp = applicationRepository.save(application);
+
+        if (request.getCategories() != null) {
+            Set<Long> incomingCatIds = request.getCategories().stream()
+                    .map(org.friesoft.porturl.dto.Category::getId)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+
+            List<ApplicationCategoryLink> existingLinks = linkRepository.findByApplicationId(savedApp.getId());
+            Set<Long> existingCatIds = existingLinks.stream()
+                    .map(l -> l.getId().getCategoryId())
+                    .collect(Collectors.toSet());
+
+            // Remove unlinked global default categories
+            List<Long> removedCatIds = new ArrayList<>();
+            for (ApplicationCategoryLink link : existingLinks) {
+                if (!incomingCatIds.contains(link.getId().getCategoryId())) {
+                    removedCatIds.add(link.getId().getCategoryId());
+                    linkRepository.delete(link);
+                }
+            }
+            if (!removedCatIds.isEmpty()) {
+                entityManager.flush();
+                for (Long removedCatId : removedCatIds) {
+                    compactGlobalCategoryLinks(removedCatId);
+                }
+            }
+
+            // Add newly tagged global default categories
+            for (Long catId : incomingCatIds) {
+                if (!existingCatIds.contains(catId)) {
+                    Category managedCategory = categoryRepository.findById(catId)
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found: " + catId));
+                    if (managedCategory.isPersonal()) {
+                        continue;
+                    }
+                    Integer maxOrder = linkRepository.findMaxSortOrderByCategoryId(catId);
+                    int nextOrder = maxOrder != null ? maxOrder + 1 : 0;
+                    linkRepository.save(new ApplicationCategoryLink(managedCategory, savedApp, nextOrder));
+                    enforceGlobalApplicationSortOrder(managedCategory);
+                }
+            }
+        }
+
         entityManager.flush();
-        return applicationRepository.findById(updatedApplication.getId())
-                .orElseThrow(() -> new ApplicationNotFoundException(updatedApplication.getId()));
+        return applicationRepository.findById(savedApp.getId())
+                .orElseThrow(() -> new ApplicationNotFoundException(savedApp.getId()));
     }
 
     @Transactional
     public void deleteApplication(Long id) {
         applicationRepository.findById(id).ifPresent(app -> {
-            app.getCategories().forEach(cat -> cat.getApplications().remove(app));
+            List<Long> affectedGlobalCats = linkRepository.findByApplicationId(id).stream()
+                    .map(l -> l.getId().getCategoryId())
+                    .collect(Collectors.toList());
+            linkRepository.deleteByIdApplicationId(id);
+            placementRepository.deleteByIdApplicationId(id);
+            entityManager.flush();
             applicationRepository.delete(app);
+            for (Long catId : affectedGlobalCats) {
+                compactGlobalCategoryLinks(catId);
+            }
         });
     }
 
     @Transactional
-    public void moveApplication(Long id, MoveApplicationRequest request) {
-        Application app = applicationRepository.findById(id)
-                .orElseThrow(() -> new ApplicationNotFoundException(id));
+    public org.friesoft.porturl.dto.Category moveApplication(Long id, MoveApplicationRequest request) {
+        return userLayoutService.moveApplicationForCurrentUser(id, request);
+    }
 
-        Category fromCat = categoryRepository.findById(request.getFromCategoryId())
-                .orElseThrow(() -> new RuntimeException("Source category not found"));
-        Category toCat = categoryRepository.findById(request.getToCategoryId())
-                .orElseThrow(() -> new RuntimeException("Target category not found"));
+    @Transactional
+    public void setApplicationCategories(Long id, List<Long> categoryIds) {
+        userLayoutService.setApplicationCategoriesForCurrentUser(id, categoryIds);
+    }
 
-        // Remove from source if it was there
-        fromCat.getApplications().remove(app);
-        app.getCategories().remove(fromCat);
-
-        // Add to target at specific index
-        if (!toCat.getApplications().contains(app)) {
-            if (request.getTargetIndex() != null && request.getTargetIndex() >= 0
-                    && request.getTargetIndex() < toCat.getApplications().size()) {
-                toCat.getApplications().add(request.getTargetIndex(), app);
-            } else {
-                toCat.getApplications().add(app);
-            }
-            app.getCategories().add(toCat);
-            enforceApplicationSortOrder(toCat);
+    @Transactional
+    public void enforceGlobalApplicationSortOrder(Category category) {
+        if (category == null || category.getId() == null) {
+            return;
         }
+        if (category.getApplicationSortMode() == Category.SortMode.ALPHABETICAL) {
+            List<ApplicationCategoryLink> links = new ArrayList<>(linkRepository.findByCategoryIdOrderBySortOrderAsc(category.getId()));
+            NaturalOrderComparator comparator = new NaturalOrderComparator();
+            links.sort((a, b) -> {
+                String nameA = a.getApplication() != null && a.getApplication().getName() != null ? a.getApplication().getName() : "";
+                String nameB = b.getApplication() != null && b.getApplication().getName() != null ? b.getApplication().getName() : "";
+                int cmp = comparator.compare(nameA, nameB);
+                return cmp != 0 ? cmp : Long.compare(a.getId().getApplicationId(), b.getId().getApplicationId());
+            });
+            for (int i = 0; i < links.size(); i++) {
+                links.get(i).setSortOrder(i);
+            }
+            linkRepository.saveAll(links);
+        }
+    }
 
-        categoryRepository.save(fromCat);
-        categoryRepository.save(toCat);
-        applicationRepository.save(app);
+    public void compactGlobalCategoryLinks(Long categoryId) {
+        List<ApplicationCategoryLink> links = linkRepository.findByCategoryIdOrderBySortOrderAsc(categoryId);
+        for (int i = 0; i < links.size(); i++) {
+            links.get(i).setSortOrder(i);
+        }
+        linkRepository.saveAll(links);
     }
 
     @Transactional
@@ -248,17 +304,14 @@ public class ApplicationService {
         String realm = (app.getRealm() != null && !app.getRealm().isBlank()) ? app.getRealm() : getRealm();
 
         if (roleName.startsWith("ROLE_") || roleName.startsWith("APP_")) {
-            // Assign realm-level role
             RolesResource rolesResource = keycloakAdminClient.realm(getRealm()).roles();
             RoleRepresentation role = rolesResource.get(roleName).toRepresentation();
             keycloakAdminClient.realm(getRealm()).users().get(user.getProviderUserId()).roles().realmLevel()
                     .add(List.of(role));
         } else if (app.getClientId() != null && !app.getClientId().isBlank()) {
-            // Assign client role
             var clientResource = getClientResource(realm, app.getClientId());
             RoleRepresentation role = clientResource.roles().get(roleName).toRepresentation();
 
-            // Find user in target realm
             String username = keycloakAdminClient.realm(getRealm()).users().get(user.getProviderUserId())
                     .toRepresentation().getUsername();
             UserRepresentation targetUser = getKeycloakAdminClient(realm).realm(realm).users().search(username).stream()
@@ -315,7 +368,22 @@ public class ApplicationService {
         return clients.get(0).getId();
     }
 
+    /**
+     * Maps an Application with its global default category tags (used by admin edit/list endpoints).
+     */
     public org.friesoft.porturl.dto.Application mapToDto(Application app) {
+        List<Category> defaultCategories = app.getId() != null
+                ? linkRepository.findByApplicationId(app.getId()).stream()
+                        .map(ApplicationCategoryLink::getCategory)
+                        .collect(Collectors.toList())
+                : List.of();
+        return mapToDto(app, defaultCategories);
+    }
+
+    /**
+     * Maps an Application with an explicit list of categories (e.g., current user's effective placements).
+     */
+    public org.friesoft.porturl.dto.Application mapToDto(Application app, List<Category> categories) {
         org.friesoft.porturl.dto.Application dto = new org.friesoft.porturl.dto.Application();
         dto.setId(app.getId());
         dto.setName(app.getName());
@@ -326,8 +394,8 @@ public class ApplicationService {
         dto.setRealm(app.getRealm());
         dto.setIsLinked(app.getClientId() != null && !app.getClientId().isBlank());
 
-        if (app.getCategories() != null) {
-            dto.setCategories(app.getCategories().stream()
+        if (categories != null) {
+            dto.setCategories(categories.stream()
                     .map(cat -> {
                         org.friesoft.porturl.dto.Category catDto = new org.friesoft.porturl.dto.Category();
                         catDto.setId(cat.getId());
@@ -335,6 +403,7 @@ public class ApplicationService {
                         catDto.setSortOrder(cat.getSortOrder());
                         catDto.setApplicationSortMode(org.friesoft.porturl.dto.Category.ApplicationSortModeEnum
                                 .fromValue(cat.getApplicationSortMode().name()));
+                        catDto.setIsPersonal(cat.isPersonal());
                         return catDto;
                     })
                     .collect(Collectors.toList()));
@@ -347,17 +416,6 @@ public class ApplicationService {
         dto.setApplication(mapToDto(app));
         dto.setAvailableRoles(getRolesForApplication(app.getId()));
         return dto;
-    }
-
-    public void enforceApplicationSortOrder(Category category) {
-        if (category.getApplicationSortMode() == Category.SortMode.ALPHABETICAL) {
-            NaturalOrderComparator comparator = new NaturalOrderComparator();
-            category.getApplications().sort((a, b) -> {
-                String nameA = a.getName() != null ? a.getName() : "";
-                String nameB = b.getName() != null ? b.getName() : "";
-                return comparator.compare(nameA, nameB);
-            });
-        }
     }
 
     public Keycloak getKeycloakAdminClient(String realm) {

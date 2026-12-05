@@ -40,7 +40,10 @@
       "directAccessGrantsEnabled": true,
       "redirectUris": [
         "https://localhost:8443/realms/porturl-local/broker/demo-idp/endpoint"
-      ]
+      ],
+      "attributes": {
+        "post.logout.redirect.uris": "https://localhost:8443/realms/porturl-local/broker/demo-idp/endpoint/logout_response"
+      }
     },
     {
       "clientId": "grafana",

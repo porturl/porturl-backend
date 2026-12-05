@@ -20,6 +20,7 @@ Allows the backend to manage roles and user assignments within the PortUrl realm
 3.  **Standard flow**: `On`
 4.  **PKCE Challenge Method**: `S256`
 5.  **Valid Redirect URIs**: `org.friesoft.porturl:/*`
+6.  **Valid Post Logout Redirect URIs**: `+` (or `org.friesoft.porturl:/*`)
 
 ---
 
@@ -46,6 +47,7 @@ In your **Existing Realm** (where your users are):
 2.  **Client authentication**: `On`.
 3.  **Standard flow**: `On`.
 4.  **Valid Redirect URIs**: `https://<your-keycloak>/realms/porturl/broker/<idp-alias>/endpoint`.
+5.  **Valid Post Logout Redirect URIs**: `https://<your-keycloak>/realms/porturl/broker/<idp-alias>/endpoint/logout_response`.
 
 ### Step 3.2: Configure the PortUrl Realm (The Service Provider)
 In the **PortUrl Realm**:

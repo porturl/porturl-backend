@@ -56,6 +56,15 @@ class ApplicationServiceTest {
     private CategoryRepository categoryRepository;
 
     @Mock
+    private org.friesoft.porturl.repositories.ApplicationCategoryLinkRepository linkRepository;
+
+    @Mock
+    private org.friesoft.porturl.repositories.UserApplicationPlacementRepository placementRepository;
+
+    @Mock
+    private UserLayoutService userLayoutService;
+
+    @Mock
     private Keycloak keycloakAdminClient;
 
     @Mock
@@ -116,6 +125,11 @@ class ApplicationServiceTest {
         when(securityContext.getAuthentication()).thenReturn(authentication);
         when(authentication.getAuthorities()).thenAnswer(invocation -> authorities);
         SecurityContextHolder.setContext(securityContext);
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -392,21 +406,27 @@ class ApplicationServiceTest {
     }
 
     @Test
-    void enforceApplicationSortOrder_alphabetical() {
+    void enforceGlobalApplicationSortOrder_alphabetical() {
         org.friesoft.porturl.entities.Category cat = new org.friesoft.porturl.entities.Category();
+        cat.setId(10L);
         cat.setApplicationSortMode(org.friesoft.porturl.entities.Category.SortMode.ALPHABETICAL);
 
         Application a1 = new Application();
+        a1.setId(1L);
         a1.setName("Z");
         Application a2 = new Application();
+        a2.setId(2L);
         a2.setName("A");
 
-        cat.setApplications(new java.util.ArrayList<>(List.of(a1, a2)));
+        var link1 = new org.friesoft.porturl.entities.ApplicationCategoryLink(cat, a1, 0);
+        var link2 = new org.friesoft.porturl.entities.ApplicationCategoryLink(cat, a2, 1);
+        when(linkRepository.findByCategoryIdOrderBySortOrderAsc(10L)).thenReturn(List.of(link1, link2));
 
-        applicationService.enforceApplicationSortOrder(cat);
+        applicationService.enforceGlobalApplicationSortOrder(cat);
 
-        assertEquals("A", cat.getApplications().get(0).getName());
-        assertEquals("Z", cat.getApplications().get(1).getName());
+        assertEquals(0, link2.getSortOrder());
+        assertEquals(1, link1.getSortOrder());
+        verify(linkRepository).saveAll(any());
     }
 
     @Test
@@ -415,28 +435,25 @@ class ApplicationServiceTest {
         app.setId(1L);
         app.setName("Old Name");
         Category oldCat = new Category(); oldCat.setId(10L);
-        app.setCategories(new java.util.ArrayList<Category>(List.of(oldCat)));
-        oldCat.setApplications(new java.util.ArrayList<Application>(List.of(app)));
-        
+        var oldLink = new org.friesoft.porturl.entities.ApplicationCategoryLink(oldCat, app, 0);
+
         when(applicationRepository.findById(1L)).thenReturn(Optional.of(app)).thenReturn(Optional.of(app));
         when(applicationRepository.save(any())).thenReturn(app);
-        
+        when(linkRepository.findByApplicationId(1L)).thenReturn(List.of(oldLink));
+
         Category newCat = new Category(); newCat.setId(20L);
-        newCat.setApplications(new java.util.ArrayList<Application>());
         when(categoryRepository.findById(20L)).thenReturn(Optional.of(newCat));
-        
+
         org.friesoft.porturl.dto.ApplicationUpdateRequest request = new org.friesoft.porturl.dto.ApplicationUpdateRequest();
         request.setName("New Name");
         org.friesoft.porturl.dto.Category dtoCat = new org.friesoft.porturl.dto.Category();
         dtoCat.setId(20L);
         request.setCategories(List.of(dtoCat));
-        
+
         applicationService.updateApplication(1L, request);
-        
-        assertTrue(app.getCategories().contains(newCat));
-        assertFalse(app.getCategories().contains(oldCat));
-        assertFalse(oldCat.getApplications().contains(app));
-        assertTrue(newCat.getApplications().contains(app));
+
+        verify(linkRepository).delete(oldLink);
+        verify(linkRepository).save(any(org.friesoft.porturl.entities.ApplicationCategoryLink.class));
     }
 
     @Test
@@ -444,44 +461,32 @@ class ApplicationServiceTest {
         Application app = new Application();
         app.setId(1L);
         Category cat = new Category(); cat.setId(10L);
-        app.setCategories(new java.util.ArrayList<Category>(List.of(cat)));
-        cat.setApplications(new java.util.ArrayList<Application>(List.of(app)));
-        
+        var link = new org.friesoft.porturl.entities.ApplicationCategoryLink(cat, app, 0);
+
         when(applicationRepository.findById(1L)).thenReturn(Optional.of(app));
-        
+        when(linkRepository.findByApplicationId(1L)).thenReturn(List.of(link));
+
         applicationService.deleteApplication(1L);
-        
+
+        verify(linkRepository).deleteByIdApplicationId(1L);
+        verify(placementRepository).deleteByIdApplicationId(1L);
         verify(applicationRepository).delete(app);
-        assertFalse(cat.getApplications().contains(app));
     }
 
     @Test
-    void moveApplication_succeeds() {
-        Application app = new Application(); app.setId(1L);
-        Category fromCat = new Category(); fromCat.setId(10L);
-        Category toCat = new Category(); toCat.setId(20L);
-        
-        fromCat.setApplications(new java.util.ArrayList<Application>(List.of(app)));
-        toCat.setApplications(new java.util.ArrayList<Application>());
-        app.setCategories(new java.util.ArrayList<Category>(List.of(fromCat)));
-        
-        when(applicationRepository.findById(1L)).thenReturn(Optional.of(app));
-        when(categoryRepository.findById(10L)).thenReturn(Optional.of(fromCat));
-        when(categoryRepository.findById(20L)).thenReturn(Optional.of(toCat));
-        
+    void moveApplication_delegatesToUserLayoutService() {
         org.friesoft.porturl.dto.MoveApplicationRequest req = new org.friesoft.porturl.dto.MoveApplicationRequest();
         req.setFromCategoryId(10L);
         req.setToCategoryId(20L);
         req.setTargetIndex(0);
-        
-        applicationService.moveApplication(1L, req);
-        
-        assertFalse(fromCat.getApplications().contains(app));
-        assertTrue(toCat.getApplications().contains(app));
-        assertTrue(app.getCategories().contains(toCat));
-        verify(categoryRepository).save(fromCat);
-        verify(categoryRepository).save(toCat);
-        verify(applicationRepository).save(app);
+
+        org.friesoft.porturl.dto.Category targetDto = new org.friesoft.porturl.dto.Category().id(20L);
+        when(userLayoutService.moveApplicationForCurrentUser(1L, req)).thenReturn(targetDto);
+
+        var result = applicationService.moveApplication(1L, req);
+
+        assertEquals(20L, result.getId());
+        verify(userLayoutService).moveApplicationForCurrentUser(1L, req);
     }
 
     @Test

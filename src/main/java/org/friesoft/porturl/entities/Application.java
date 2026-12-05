@@ -21,11 +21,6 @@ public class Application {
     @Column(nullable = false)
     private String url;
 
-    @ManyToMany(mappedBy = "applications", fetch = FetchType.EAGER)
-    @EqualsAndHashCode.Exclude
-    @ToString.Exclude
-    private java.util.List<Category> categories = new java.util.ArrayList<>();
-
     @Column(nullable = true)
     private String icon;
 

@@ -12,15 +12,15 @@ import lombok.*;
 public class Category {
 
     public enum SortMode {
-        CUSTOM, // Sort by the application's 'sortOrder' field
-        ALPHABETICAL // Sort alphabetically by the application's 'name'
+        CUSTOM, // Sort by explicit sortOrder
+        ALPHABETICAL // Sort alphabetically by application name
     }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true)
+    @Column(nullable = false)
     private String name;
 
     @Column(nullable = false, name = "sort_order")
@@ -37,10 +37,18 @@ public class Category {
     @Column(nullable = true, length = 512)
     private String description;
 
-    @ManyToMany(fetch = FetchType.LAZY)
-    @JoinTable(name = "application_category_link", joinColumns = @JoinColumn(name = "category_id"), inverseJoinColumns = @JoinColumn(name = "application_id"))
-    @OrderColumn(name = "sort_order")
+    /**
+     * When null, this is a global (admin-managed) category.
+     * When non-null, this is a personal category owned by a specific user.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "owner_user_id", nullable = true)
     @EqualsAndHashCode.Exclude
     @ToString.Exclude
-    private java.util.List<Application> applications = new java.util.ArrayList<>();
+    private User owner;
+
+    @Transient
+    public boolean isPersonal() {
+        return owner != null;
+    }
 }

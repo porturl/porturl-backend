@@ -52,9 +52,13 @@ public class ApplicationController extends BaseController implements Application
     }
 
     @Override
-    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
-    public ResponseEntity<Void> moveApplication(Long id, @RequestBody org.friesoft.porturl.dto.MoveApplicationRequest request) {
-        applicationService.moveApplication(id, request);
+    public ResponseEntity<org.friesoft.porturl.dto.Category> moveApplication(Long id, @RequestBody org.friesoft.porturl.dto.MoveApplicationRequest request) {
+        return ResponseEntity.ok(applicationService.moveApplication(id, request));
+    }
+
+    @Override
+    public ResponseEntity<Void> setApplicationCategories(Long id, @RequestBody List<Long> categoryIds) {
+        applicationService.setApplicationCategories(id, categoryIds);
         return ResponseEntity.ok().build();
     }
 

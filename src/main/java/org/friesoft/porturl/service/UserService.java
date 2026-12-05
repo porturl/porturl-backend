@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
@@ -91,6 +92,55 @@ public class UserService {
         }
         return findByProviderUserId(authentication.getName())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
+    }
+
+    public Optional<User> findCurrentUserOptional() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated() || "anonymousUser".equals(authentication.getPrincipal())) {
+            return Optional.empty();
+        }
+        String subject = authentication.getName();
+        Optional<User> byProvider = findByProviderUserId(subject);
+        if (byProvider.isPresent()) {
+            return byProvider;
+        }
+        if (authentication.getPrincipal() instanceof org.springframework.security.oauth2.jwt.Jwt jwt) {
+            String preferredUsername = jwt.getClaimAsString("preferred_username");
+            if (preferredUsername != null && !preferredUsername.isBlank()) {
+                return userRepository.findByUsername(preferredUsername);
+            }
+        }
+        return userRepository.findByUsername(subject);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public User getOrProvisionCurrentUser() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated() || "anonymousUser".equals(authentication.getPrincipal())) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "User not authenticated");
+        }
+        Optional<User> existing = findCurrentUserOptional();
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        String subject = authentication.getName();
+        String username = subject;
+        String email = null;
+        if (authentication.getPrincipal() instanceof org.springframework.security.oauth2.jwt.Jwt jwt) {
+            String preferred = jwt.getClaimAsString("preferred_username");
+            if (preferred != null && preferred.length() >= 3) {
+                username = preferred;
+            }
+            email = jwt.getClaimAsString("email");
+        }
+        if (username == null || username.length() < 3) {
+            username = "user_" + (subject != null ? subject : UUID.randomUUID().toString());
+        }
+        User newUser = new User();
+        newUser.setProviderUserId(subject);
+        newUser.setUsername(username);
+        newUser.setEmail(email);
+        return userRepository.save(newUser);
     }
 
     public User updateCurrentUser(org.friesoft.porturl.dto.UserUpdateRequest request) {

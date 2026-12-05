@@ -1,39 +1,61 @@
 package org.friesoft.porturl.service;
 
+import org.friesoft.porturl.dto.CategoryReorderRequest;
 import org.friesoft.porturl.entities.Application;
 import org.friesoft.porturl.entities.Category;
-import org.friesoft.porturl.repositories.ApplicationRepository;
+import org.friesoft.porturl.entities.User;
+import org.friesoft.porturl.entities.UserCategoryPreference;
+import org.friesoft.porturl.repositories.ApplicationCategoryLinkRepository;
 import org.friesoft.porturl.repositories.CategoryRepository;
-import org.friesoft.porturl.util.NaturalOrderComparator;
+import org.friesoft.porturl.repositories.UserApplicationPlacementRepository;
+import org.friesoft.porturl.repositories.UserCategoryPreferenceRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
 public class CategoryService {
 
     private final CategoryRepository categoryRepository;
+    private final ApplicationCategoryLinkRepository linkRepository;
+    private final UserCategoryPreferenceRepository preferenceRepository;
+    private final UserApplicationPlacementRepository placementRepository;
     private final ApplicationService applicationService;
-    private final ApplicationRepository applicationRepository;
+    private final UserLayoutService userLayoutService;
+    private final UserService userService;
 
-    public CategoryService(CategoryRepository categoryRepository, ApplicationService applicationService, ApplicationRepository applicationRepository) {
+    public CategoryService(
+            CategoryRepository categoryRepository,
+            ApplicationCategoryLinkRepository linkRepository,
+            UserCategoryPreferenceRepository preferenceRepository,
+            UserApplicationPlacementRepository placementRepository,
+            ApplicationService applicationService,
+            UserLayoutService userLayoutService,
+            UserService userService) {
         this.categoryRepository = categoryRepository;
+        this.linkRepository = linkRepository;
+        this.preferenceRepository = preferenceRepository;
+        this.placementRepository = placementRepository;
         this.applicationService = applicationService;
-        this.applicationRepository = applicationRepository;
+        this.userLayoutService = userLayoutService;
+        this.userService = userService;
     }
 
     @Transactional(readOnly = true)
     public Page<org.friesoft.porturl.dto.Category> getVisibleCategories(Pageable pageable, Map<String, Object> filter) {
+        return getVisibleCategories(pageable, filter, false);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<org.friesoft.porturl.dto.Category> getVisibleCategories(Pageable pageable, Map<String, Object> filter, boolean includeEmpty) {
         String q = null;
         List<Long> ids = null;
 
@@ -78,33 +100,42 @@ public class CategoryService {
         final String query = q;
         final List<Long> filterIds = ids;
 
-        // Security filtering
-        org.springframework.security.core.Authentication auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        boolean isAdmin = auth != null && auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
+        boolean isAdmin = userLayoutService.isCurrentUserAdmin();
+        Optional<User> currentUser = userService.findCurrentUserOptional();
 
-        List<Category> categoriesToProcess;
-        if (isAdmin) {
-            categoriesToProcess = categoryRepository.findAllByOrderBySortOrderAsc();
+        List<UserLayoutService.EffectiveCategory> accessible = userLayoutService.resolveAccessibleCategories(currentUser);
+
+        Set<Long> populatedCategoryIds;
+        if (isAdmin || includeEmpty) {
+            populatedCategoryIds = null;
         } else {
-            // For regular users, only show categories that have visible applications
-            List<org.friesoft.porturl.dto.ApplicationWithRolesDto> visibleApps = applicationService.getApplicationsForCurrentUser(PageRequest.of(0, Integer.MAX_VALUE), null).getContent();
-            Set<Long> visibleAppIds = visibleApps.stream()
-                    .map(dto -> dto.getApplication().getId())
+            List<Application> visibleApps = userLayoutService.getVisibleApplicationEntities();
+            Map<Long, Category.SortMode> modeMap = accessible.stream()
+                    .collect(Collectors.toMap(ec -> ec.category().getId(), UserLayoutService.EffectiveCategory::sortMode));
+            Map<Long, List<Application>> appsByCat = userLayoutService.resolveEffectiveApplicationsByCategory(
+                    currentUser, visibleApps, modeMap);
+            populatedCategoryIds = appsByCat.entrySet().stream()
+                    .filter(e -> !e.getValue().isEmpty())
+                    .map(Map.Entry::getKey)
                     .collect(Collectors.toSet());
-
-            categoriesToProcess = categoryRepository.findAllByOrderBySortOrderAsc().stream()
-                    .filter(cat -> cat.getApplications().stream().anyMatch(app -> visibleAppIds.contains(app.getId())))
-                    .collect(Collectors.toList());
         }
 
-        // Filter categories and map to DTOs (thin)
-        List<org.friesoft.porturl.dto.Category> filteredCategoryDtos = categoriesToProcess.stream()
-                .filter(cat -> {
+        List<org.friesoft.porturl.dto.Category> filteredCategoryDtos = accessible.stream()
+                .filter(ec -> {
+                    Category cat = ec.category();
+                    // Personal categories are always visible to their owner (even when empty)
+                    boolean visibleByPopulation = cat.isPersonal()
+                            || populatedCategoryIds == null
+                            || populatedCategoryIds.contains(cat.getId());
+                    if (!visibleByPopulation) {
+                        return false;
+                    }
                     boolean matchesId = filterIds == null || filterIds.contains(cat.getId());
-                    boolean matchesQuery = query == null || query.isEmpty() || (cat.getName() != null && cat.getName().toLowerCase().contains(query.toLowerCase()));
+                    boolean matchesQuery = query == null || query.isEmpty()
+                            || (cat.getName() != null && cat.getName().toLowerCase().contains(query.toLowerCase()));
                     return matchesId && matchesQuery;
                 })
-                .map(this::mapToDto)
+                .map(ec -> userLayoutService.mapToEffectiveDto(ec.category(), ec.sortOrder(), ec.sortMode()))
                 .collect(Collectors.toList());
 
         int start = (int) pageable.getOffset();
@@ -118,54 +149,184 @@ public class CategoryService {
     }
 
     @Transactional(readOnly = true)
+    public org.friesoft.porturl.dto.Category findCategoryByIdForCurrentUser(Long id) {
+        Category category = categoryRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found"));
+        Optional<User> currentUser = userService.findCurrentUserOptional();
+        if (!userLayoutService.canUserAccessCategory(category, currentUser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not allowed to access this category");
+        }
+        Category.SortMode mode = userLayoutService.getEffectiveSortMode(category, currentUser);
+        int sortOrder = category.getSortOrder() != null ? category.getSortOrder() : 0;
+        if (currentUser.isPresent()) {
+            Optional<UserCategoryPreference> pref = preferenceRepository.findByIdUserIdAndIdCategoryId(
+                    currentUser.get().getId(), category.getId());
+            if (pref.isPresent()) {
+                sortOrder = pref.get().getSortOrder();
+            }
+        }
+        return userLayoutService.mapToEffectiveDto(category, sortOrder, mode);
+    }
+
+    @Transactional
+    public org.friesoft.porturl.dto.Category createCategoryForCurrentUser(org.friesoft.porturl.dto.Category categoryDto) {
+        boolean isAdmin = userLayoutService.isCurrentUserAdmin();
+        boolean createPersonal = !isAdmin || Boolean.TRUE.equals(categoryDto.getIsPersonal());
+
+        User owner = createPersonal ? userService.getOrProvisionCurrentUser() : null;
+
+        // Check duplicate name within scope
+        if (createPersonal) {
+            if (categoryRepository.findByNameAndOwnerId(categoryDto.getName(), owner.getId()).isPresent()) {
+                throw new DataIntegrityViolationException("Personal category with this name already exists");
+            }
+        } else {
+            if (categoryRepository.findByNameAndOwnerIsNull(categoryDto.getName()).isPresent()) {
+                throw new DataIntegrityViolationException("Global category with this name already exists");
+            }
+        }
+
+        Category category = new Category();
+        category.setName(categoryDto.getName());
+        category.setOwner(owner);
+
+        if (categoryDto.getSortOrder() != null) {
+            category.setSortOrder(categoryDto.getSortOrder());
+        } else {
+            Integer maxOrder = createPersonal
+                    ? categoryRepository.findMaxPersonalSortOrder(owner.getId())
+                    : categoryRepository.findMaxGlobalSortOrder();
+            category.setSortOrder(maxOrder != null ? maxOrder + 1 : 0);
+        }
+
+        if (categoryDto.getApplicationSortMode() != null) {
+            category.setApplicationSortMode(Category.SortMode.valueOf(categoryDto.getApplicationSortMode().getValue()));
+        }
+        category.setDescription(categoryDto.getDescription());
+
+        Category savedCategory = categoryRepository.saveAndFlush(category);
+
+        // If creating a personal category and user already has category preferences, append it cleanly
+        if (createPersonal && owner != null) {
+            Integer maxPref = preferenceRepository.findMaxSortOrderByUserId(owner.getId());
+            if (maxPref != null) {
+                preferenceRepository.save(new UserCategoryPreference(owner, savedCategory, maxPref + 1, null));
+            }
+        }
+
+        return mapToDto(savedCategory);
+    }
+
+    @Transactional
+    public org.friesoft.porturl.dto.Category updateCategoryForCurrentUser(Long id, org.friesoft.porturl.dto.Category updatedCategoryDto) {
+        Category category = categoryRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found"));
+
+        boolean isAdmin = userLayoutService.isCurrentUserAdmin();
+        if (category.isPersonal()) {
+            User currentUser = userService.getOrProvisionCurrentUser();
+            if (!category.getOwner().getId().equals(currentUser.getId())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not allowed to edit another user's category");
+            }
+        } else if (!isAdmin) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Admin role required to edit global categories");
+        }
+
+        Category.SortMode previousMode = category.getApplicationSortMode();
+        category.setName(updatedCategoryDto.getName());
+        if (updatedCategoryDto.getSortOrder() != null) {
+            category.setSortOrder(updatedCategoryDto.getSortOrder());
+        }
+        category.setDescription(updatedCategoryDto.getDescription());
+
+        Category.SortMode requestedMode = updatedCategoryDto.getApplicationSortMode() != null
+                ? Category.SortMode.valueOf(updatedCategoryDto.getApplicationSortMode().getValue())
+                : previousMode;
+
+        if (!category.isPersonal()) {
+            // If switching global category ALPHABETICAL -> CUSTOM, freeze alphabetical order first
+            if (previousMode == Category.SortMode.ALPHABETICAL && requestedMode == Category.SortMode.CUSTOM) {
+                applicationService.enforceGlobalApplicationSortOrder(category);
+            }
+            category.setApplicationSortMode(requestedMode);
+            Category savedCategory = categoryRepository.saveAndFlush(category);
+            if (requestedMode == Category.SortMode.ALPHABETICAL) {
+                applicationService.enforceGlobalApplicationSortOrder(savedCategory);
+            }
+            return mapToDto(savedCategory);
+        } else {
+            Category savedCategory = categoryRepository.saveAndFlush(category);
+            if (requestedMode != previousMode) {
+                return userLayoutService.updateCategorySortModeForCurrentUser(savedCategory.getId(), requestedMode);
+            }
+            return mapToDto(savedCategory);
+        }
+    }
+
+    @Transactional
+    public void deleteCategoryForCurrentUser(Long id) {
+        Category category = categoryRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found"));
+
+        boolean isAdmin = userLayoutService.isCurrentUserAdmin();
+        if (category.isPersonal()) {
+            User currentUser = userService.getOrProvisionCurrentUser();
+            if (!category.getOwner().getId().equals(currentUser.getId())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not allowed to delete another user's category");
+            }
+        } else if (!isAdmin) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Admin role required to delete global categories");
+        }
+
+        placementRepository.deleteByIdCategoryId(id);
+        preferenceRepository.deleteByIdCategoryId(id);
+        linkRepository.deleteByIdCategoryId(id);
+        categoryRepository.delete(category);
+    }
+
+    @Transactional(readOnly = true)
     public List<org.friesoft.porturl.dto.Application> getApplicationsByCategory(Long categoryId) {
         Category category = categoryRepository.findById(categoryId)
-                .orElseThrow(() -> new RuntimeException("Category not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Category not found"));
 
-        // Get visible application IDs for current user
-        List<org.friesoft.porturl.dto.ApplicationWithRolesDto> visibleAppDtos = applicationService.getApplicationsForCurrentUser(PageRequest.of(0, Integer.MAX_VALUE), null).getContent();
-        Set<Long> visibleAppIds = visibleAppDtos.stream()
-                .map(dto -> dto.getApplication().getId())
-                .collect(Collectors.toSet());
-
-        if (category.getApplications() == null) {
-            return List.of();
+        Optional<User> currentUser = userService.findCurrentUserOptional();
+        if (!userLayoutService.canUserAccessCategory(category, currentUser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not allowed to access this category");
         }
 
-        List<Application> filteredApps = category.getApplications().stream()
-                .filter(Objects::nonNull)
-                .filter(app -> visibleAppIds.contains(app.getId()))
-                .collect(Collectors.toCollection(ArrayList::new));
+        List<Application> visibleApps = userLayoutService.getVisibleApplicationEntities();
+        Category.SortMode effectiveMode = userLayoutService.getEffectiveSortMode(category, currentUser);
 
-        if (category.getApplicationSortMode() == Category.SortMode.ALPHABETICAL) {
-            NaturalOrderComparator comparator = new NaturalOrderComparator();
-            filteredApps.sort((a, b) -> {
-                String nameA = a.getName() != null ? a.getName() : "";
-                String nameB = b.getName() != null ? b.getName() : "";
-                return comparator.compare(nameA, nameB);
-            });
-        }
+        Map<Long, List<Application>> byCategory = userLayoutService.resolveEffectiveApplicationsByCategory(
+                currentUser, visibleApps, Map.of(categoryId, effectiveMode));
+        List<Application> appsInCategory = byCategory.getOrDefault(categoryId, List.of());
 
-        return filteredApps.stream()
-                .map(applicationService::mapToDto)
+        Map<Long, List<Category>> effectiveCatsByApp = userLayoutService.resolveEffectiveCategoriesByApp(
+                currentUser, visibleApps);
+
+        return appsInCategory.stream()
+                .map(app -> applicationService.mapToDto(app, effectiveCatsByApp.getOrDefault(app.getId(), List.of())))
                 .collect(Collectors.toList());
     }
 
     @Transactional
-    public void reorderApplicationsInCategory(Long categoryId, List<Long> applicationIds) {
-        Category category = categoryRepository.findById(categoryId)
-                .orElseThrow(() -> new RuntimeException("Category not found"));
+    public void reorderCategories(List<CategoryReorderRequest> requests) {
+        userLayoutService.reorderCategoriesForCurrentUser(requests);
+    }
 
-        List<Application> reorderedApps = applicationRepository.findAllById(applicationIds);
-        // Ensure the order matches the incoming list
-        Map<Long, Application> appMap = reorderedApps.stream().collect(Collectors.toMap(Application::getId, a -> a));
-        List<Application> sortedApps = applicationIds.stream()
-                .map(appMap::get)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toList());
+    @Transactional
+    public org.friesoft.porturl.dto.Category reorderApplicationsInCategory(Long categoryId, List<Long> applicationIds) {
+        return userLayoutService.reorderApplicationsInCategoryForCurrentUser(categoryId, applicationIds);
+    }
 
-        category.setApplications(sortedApps);
-        categoryRepository.save(category);
+    @Transactional
+    public org.friesoft.porturl.dto.Category updateCategorySortMode(Long categoryId, Category.SortMode sortMode) {
+        return userLayoutService.updateCategorySortModeForCurrentUser(categoryId, sortMode);
+    }
+
+    @Transactional
+    public void resetUserLayout() {
+        userLayoutService.resetLayoutForCurrentUser();
     }
 
     public org.friesoft.porturl.dto.Category mapToDto(Category category) {
@@ -175,7 +336,7 @@ public class CategoryService {
         dto.setSortOrder(category.getSortOrder());
         dto.setApplicationSortMode(org.friesoft.porturl.dto.Category.ApplicationSortModeEnum.fromValue(category.getApplicationSortMode().name()));
         dto.setDescription(category.getDescription());
-
+        dto.setIsPersonal(category.isPersonal());
         return dto;
     }
 }
