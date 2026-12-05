@@ -12,6 +12,22 @@
       {
         "name": "ROLE_ADMIN",
         "description": "Administrator role"
+      },
+      {
+        "name": "APP_GITHUB31_ACCESS",
+        "description": "Grants basic access to GitHub31"
+      },
+      {
+        "name": "APP_SYNOLOGY_NAS_ACCESS",
+        "description": "Grants basic access to Synology NAS"
+      },
+      {
+        "name": "APP_GRAFANA_ACCESS",
+        "description": "Grants basic access to Grafana"
+      },
+      {
+        "name": "APP_JELLYFIN_ACCESS",
+        "description": "Grants basic access to Jellyfin"
       }
     ]
   },
@@ -26,7 +42,7 @@
       "addReadTokenRoleOnCreate": false,
       "authenticateByDefault": false,
       "linkOnly": false,
-      "firstBrokerLoginFlowAlias": "first broker login",
+      "firstBrokerLoginFlowAlias": "first-broker-login-auto-link",
       "config": {
         "clientAuthMethod": "client_secret_post",
         "clientId": "demo-broker",
@@ -121,6 +137,29 @@
           "authenticatorFlow": false
         }
       ]
+    },
+    {
+      "alias": "first-broker-login-auto-link",
+      "description": "First broker login flow that creates unique users or automatically links existing accounts",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "idp-create-user-if-unique",
+          "requirement": "ALTERNATIVE",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticatorFlow": false
+        },
+        {
+          "authenticator": "idp-auto-link",
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": false
+        }
+      ]
     }
   ],
   "browserFlow": "browser-with-redirect",
@@ -141,6 +180,23 @@
       ],
       "realmRoles": [
         "ROLE_ADMIN",
+        "offline_access",
+        "uma_authorization"
+      ],
+      "requiredActions": []
+    },
+    {
+      "username": "testuser",
+      "enabled": true,
+      "email": "testuser@example.com",
+      "firstName": "Test",
+      "lastName": "User",
+      "emailVerified": true,
+      "realmRoles": [
+        "APP_GITHUB31_ACCESS",
+        "APP_SYNOLOGY_NAS_ACCESS",
+        "APP_GRAFANA_ACCESS",
+        "APP_JELLYFIN_ACCESS",
         "offline_access",
         "uma_authorization"
       ],

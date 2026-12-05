@@ -1,8 +1,10 @@
 package org.friesoft.porturl.config;
 
 import org.jboss.resteasy.client.jaxrs.ResteasyClientBuilder;
+import org.keycloak.admin.client.JacksonProvider;
 import org.keycloak.admin.client.Keycloak;
 import org.keycloak.admin.client.KeycloakBuilder;
+import org.keycloak.admin.client.spi.ResteasyClientClassicProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ImportRuntimeHints;
@@ -70,8 +72,10 @@ public class KeycloakAdminConfig {
                     SSLContext sslContext = SSLContext.getInstance("TLS");
                     sslContext.init(null, tmf.getTrustManagers(), null);
 
-                    // Configure Resteasy client specifically for the Keycloak Admin Client
-                    ResteasyClientBuilder clientBuilder = (ResteasyClientBuilder) ResteasyClientBuilder.newBuilder();
+                    // Configure Resteasy client using Keycloak's default builder and JacksonProvider
+                    // so NON_NULL serialization and FAIL_ON_UNKNOWN_PROPERTIES=false are preserved.
+                    ResteasyClientBuilder clientBuilder = ResteasyClientClassicProvider.createClientBuilder();
+                    clientBuilder.register(JacksonProvider.class, 100);
                     clientBuilder.sslContext(sslContext);
                     clientBuilder.hostnameVerifier((hostname, session) -> 
                         hostname.equals("localhost") || hostname.equals("127.0.0.1") || hostname.equals("10.0.2.2")

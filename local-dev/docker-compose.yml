@@ -30,6 +30,7 @@ services:
       KC_HTTPS_PORT: 8443
       KC_HTTPS_CERTIFICATE_FILE: /opt/keycloak/data/tls/server.crt
       KC_HTTPS_CERTIFICATE_KEY_FILE: /opt/keycloak/data/tls/server.key
+      KC_TRUSTSTORE_PATHS: /opt/keycloak/data/tls/local_ca.crt
       KC_HOSTNAME_STRICT: "false"
     volumes:
       - ./keycloak-import:/opt/keycloak/data/import:Z

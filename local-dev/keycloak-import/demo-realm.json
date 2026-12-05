@@ -18,6 +18,14 @@
           "temporary": false
         }
       ],
+      "clientRoles": {
+        "grafana": [
+          "viewer"
+        ],
+        "xwiki": [
+          "user"
+        ]
+      },
       "requiredActions": []
     }
   ],
