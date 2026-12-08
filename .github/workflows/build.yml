@@ -263,14 +263,22 @@ jobs:
           name: native-executable
           path: build/native/nativeCompile/
 
-      - name: Remove old snapshot prerelease
+      - name: Generate snapshot tag
+        id: snapshot_meta
         run: |
-          if gh release view snapshot --repo ${{ github.repository }} >/dev/null 2>&1; then
-            gh release delete snapshot --cleanup-tag --yes --repo ${{ github.repository }}
-            echo "Deleted existing snapshot release"
-          else
-            echo "No existing snapshot release found"
-          fi
+          TAG="snapshot-$(date -u +%Y%m%d-%H%M%S)"
+          NAME="Development Build (Snapshot $(date -u '+%Y-%m-%d %H:%M UTC'))"
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "name=$NAME" >> $GITHUB_OUTPUT
+
+      - name: Remove old snapshot prereleases
+        run: |
+          gh release list --repo ${{ github.repository }} --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease and (.tagName == "snapshot" or (.tagName | startswith("snapshot-")))) | .tagName' | while read -r old_tag; do
+            if [ -n "$old_tag" ]; then
+              echo "Deleting existing snapshot release: $old_tag"
+              gh release delete "$old_tag" --cleanup-tag --yes --repo ${{ github.repository }} || true
+            fi
+          done
         env:
           GH_TOKEN: "${{ github.token }}"
 
@@ -278,9 +286,10 @@ jobs:
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           token: "${{ github.token }}"
-          tag: "snapshot"
+          tag: "${{ steps.snapshot_meta.outputs.tag }}"
           prerelease: true
-          name: "Development Build (Snapshot)"
+          immutableCreate: true
+          name: "${{ steps.snapshot_meta.outputs.name }}"
           generateReleaseNotes: true
           body: |
             ## 🚧 Development Build from main branch
@@ -313,7 +322,6 @@ jobs:
             build/native/nativeCompile/${{ needs.build.outputs.native-name }}
           artifactContentType: "application/octet-stream"
           makeLatest: false
-          allowUpdates: true
 
       - name: Upload build reports (on failure)
         if: failure()
