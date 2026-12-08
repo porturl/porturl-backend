@@ -68,6 +68,19 @@
         "minor"
       ],
       "enabled": false
+    },
+    {
+      "description": "Group non-major GitHub Actions updates",
+      "groupName": "github-actions",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ]
     }
   ]
 }
