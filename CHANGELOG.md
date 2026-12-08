@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.3](https://github.com/porturl/porturl-backend/compare/v0.11.2...v0.11.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **prod:** pin dependencies ([#257](https://github.com/porturl/porturl-backend/issues/257)) ([1a191f4](https://github.com/porturl/porturl-backend/commit/1a191f44a463101ab49476ee1b27d9aa563e3916))
+* **prod:** update docker.io/postgres docker tag to v19 ([#250](https://github.com/porturl/porturl-backend/issues/250)) ([5f7a96f](https://github.com/porturl/porturl-backend/commit/5f7a96fd602ae42d5d21321ea923301d3d997106))
+
 ## [0.11.2](https://github.com/porturl/porturl-backend/compare/v0.11.1...v0.11.2) (2026-12-08)
 
 
