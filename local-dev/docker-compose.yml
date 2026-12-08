@@ -1,7 +1,7 @@
 services:
   # Keycloak Database
   keycloak-db:
-    image: docker.io/postgres:15
+    image: docker.io/postgres:19
     container_name: keycloak-db
     environment:
       POSTGRES_DB: keycloak
