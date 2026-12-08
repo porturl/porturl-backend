@@ -68,4 +68,4 @@ jobs:
           fi
 
           # Cleanup: Close any "Giant PRs" that release-please might have created
-          gh pr list --repo ${{ github.repository }} --label "autorelease: pending" --state open --json number --jq '.[].number' | xargs -r -I {} gh pr close {} --repo ${{ github.repository }} --delete-branch
+          gh pr list --repo ${{ github.repository }} --base ${{ github.ref_name }} --label "autorelease: pending" --state open --json number --jq '.[].number' | xargs -r -I {} gh pr close {} --repo ${{ github.repository }} --delete-branch
