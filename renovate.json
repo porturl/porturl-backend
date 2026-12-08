@@ -1,0 +1,69 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "baseBranchPatterns": [
+    "main",
+    "production"
+  ],
+  "prConcurrentLimit": 0,
+  "prHourlyLimit": 0,
+  "automerge": true,
+  "automergeType": "pr",
+  "automergeStrategy": "squash",
+  "semanticCommits": "enabled",
+  "vulnerabilityAlerts": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "description": "Development updates on main",
+      "matchBaseBranches": [
+        "main"
+      ],
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "deps",
+      "addLabels": [
+        "main"
+      ]
+    },
+    {
+      "description": "Bugfix & security updates on production",
+      "matchBaseBranches": [
+        "production"
+      ],
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "prod",
+      "addLabels": [
+        "production"
+      ]
+    },
+    {
+      "description": "Disable GitHub Actions updates on production",
+      "matchBaseBranches": [
+        "production"
+      ],
+      "matchManagers": [
+        "github-actions"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Only allow patch and digest Gradle updates on production",
+      "matchBaseBranches": [
+        "production"
+      ],
+      "matchManagers": [
+        "gradle",
+        "gradle-wrapper"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor"
+      ],
+      "enabled": false
+    }
+  ]
+}
