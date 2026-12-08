@@ -517,4 +517,136 @@ class ApplicationServiceTest {
         
         verify(realmRoleScope).add(List.of(roleRep));
     }
+
+    @Test
+    void assignRoleToUser_crossRealm_provisionsMissingTargetUser() {
+        Keycloak masterClient = mock(Keycloak.class);
+        ApplicationService service = new ApplicationService(
+                applicationRepository,
+                categoryRepository,
+                linkRepository,
+                placementRepository,
+                userRepository,
+                userLayoutService,
+                properties,
+                keycloakAdminClient,
+                masterClient,
+                entityManager
+        );
+
+        Application app = new Application();
+        app.setId(17L);
+        app.setName("Grafana");
+        app.setClientId("grafana-client");
+        app.setRealm("apps-realm");
+
+        User user = new User();
+        user.setId(160L);
+        user.setUsername("newuser");
+        user.setEmail("newuser@example.com");
+        user.setProviderUserId("local-kc-id");
+
+        when(applicationRepository.findById(17L)).thenReturn(Optional.of(app));
+        when(userRepository.findById(160L)).thenReturn(Optional.of(user));
+
+        UserRepresentation sourceRep = new UserRepresentation();
+        sourceRep.setId("local-kc-id");
+        sourceRep.setUsername("newuser");
+        sourceRep.setEmail("newuser@example.com");
+        lenient().when(usersResource.get("local-kc-id")).thenReturn(userResource);
+        lenient().when(userResource.toRepresentation()).thenReturn(sourceRep);
+
+        RealmResource targetRealmResource = mock(RealmResource.class);
+        ClientsResource targetClientsResource = mock(ClientsResource.class);
+        ClientResource targetClientResource = mock(ClientResource.class);
+        RolesResource targetClientRoles = mock(RolesResource.class);
+        RoleResource viewerRoleResource = mock(RoleResource.class);
+        UsersResource targetUsersResource = mock(UsersResource.class);
+        UserResource provisionedUserResource = mock(UserResource.class);
+        RoleMappingResource provisionedRoleMapping = mock(RoleMappingResource.class);
+        RoleScopeResource provisionedClientScope = mock(RoleScopeResource.class);
+
+        when(masterClient.realm("apps-realm")).thenReturn(targetRealmResource);
+        when(targetRealmResource.clients()).thenReturn(targetClientsResource);
+        org.keycloak.representations.idm.ClientRepresentation clientRep = new org.keycloak.representations.idm.ClientRepresentation();
+        clientRep.setId("grafana-uuid");
+        clientRep.setClientId("grafana-client");
+        when(targetClientsResource.findByClientId("grafana-client")).thenReturn(List.of(clientRep));
+        when(targetClientsResource.get("grafana-uuid")).thenReturn(targetClientResource);
+        when(targetClientResource.roles()).thenReturn(targetClientRoles);
+        RoleRepresentation viewerRole = new RoleRepresentation();
+        viewerRole.setName("viewer");
+        when(targetClientRoles.get("viewer")).thenReturn(viewerRoleResource);
+        when(viewerRoleResource.toRepresentation()).thenReturn(viewerRole);
+
+        when(targetRealmResource.users()).thenReturn(targetUsersResource);
+        when(targetUsersResource.search("newuser", true)).thenReturn(List.of());
+        when(targetUsersResource.search("newuser")).thenReturn(List.of());
+
+        jakarta.ws.rs.core.Response createResponse = mock(jakarta.ws.rs.core.Response.class);
+        when(createResponse.getStatus()).thenReturn(201);
+        when(createResponse.getLocation()).thenReturn(java.net.URI.create("https://sso/admin/realms/apps-realm/users/target-kc-id"));
+        when(targetUsersResource.create(any(UserRepresentation.class))).thenReturn(createResponse);
+
+        when(targetUsersResource.get("target-kc-id")).thenReturn(provisionedUserResource);
+        when(provisionedUserResource.roles()).thenReturn(provisionedRoleMapping);
+        when(provisionedRoleMapping.clientLevel("grafana-uuid")).thenReturn(provisionedClientScope);
+
+        service.assignRoleToUser(17L, 160L, "viewer");
+
+        verify(targetUsersResource).create(any(UserRepresentation.class));
+        verify(provisionedClientScope).add(List.of(viewerRole));
+    }
+
+    @Test
+    void assignRoleToUser_missingAccessRole_createsRoleAndAssigns() {
+        Application app = new Application();
+        app.setId(5L);
+        app.setName("My App");
+
+        User user = new User();
+        user.setId(10L);
+        user.setProviderUserId("prov-10");
+
+        when(applicationRepository.findById(5L)).thenReturn(Optional.of(app));
+        when(userRepository.findById(10L)).thenReturn(Optional.of(user));
+
+        RoleRepresentation accessRole = new RoleRepresentation();
+        accessRole.setName("APP_MY_APP_ACCESS");
+
+        RoleResource accessRoleResource = mock(RoleResource.class);
+        when(rolesResource.get("APP_MY_APP_ACCESS")).thenReturn(accessRoleResource);
+        when(accessRoleResource.toRepresentation())
+                .thenThrow(new NotFoundException("Role not found"))
+                .thenReturn(accessRole);
+
+        applicationService.assignRoleToUser(5L, 10L, "APP_MY_APP_ACCESS");
+
+        verify(rolesResource).create(any(RoleRepresentation.class));
+        verify(roleScopeResource).add(List.of(accessRole));
+    }
+
+    @Test
+    void assignRoleToUser_unknownRole_throwsNotFoundResponseStatus() {
+        Application app = new Application();
+        app.setId(5L);
+        app.setName("My App");
+
+        User user = new User();
+        user.setId(10L);
+        user.setProviderUserId("prov-10");
+
+        when(applicationRepository.findById(5L)).thenReturn(Optional.of(app));
+        when(userRepository.findById(10L)).thenReturn(Optional.of(user));
+
+        RoleResource unknownRoleResource = mock(RoleResource.class);
+        when(rolesResource.get("ROLE_DOES_NOT_EXIST")).thenReturn(unknownRoleResource);
+        when(unknownRoleResource.toRepresentation()).thenThrow(new NotFoundException("Not Found"));
+
+        org.springframework.web.server.ResponseStatusException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                org.springframework.web.server.ResponseStatusException.class,
+                () -> applicationService.assignRoleToUser(5L, 10L, "ROLE_DOES_NOT_EXIST")
+        );
+        assertEquals(org.springframework.http.HttpStatus.NOT_FOUND, ex.getStatusCode());
+    }
 }

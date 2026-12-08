@@ -2,6 +2,8 @@ package org.friesoft.porturl.service;
 
 import jakarta.persistence.EntityManager;
 import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.core.Response;
+import lombok.extern.slf4j.Slf4j;
 import org.friesoft.porturl.config.PorturlProperties;
 import org.friesoft.porturl.controller.exceptions.ApplicationNotFoundException;
 import org.friesoft.porturl.dto.MoveApplicationRequest;
@@ -17,6 +19,7 @@ import org.friesoft.porturl.repositories.UserRepository;
 import org.friesoft.porturl.util.NaturalOrderComparator;
 import org.keycloak.admin.client.Keycloak;
 import org.keycloak.admin.client.resource.RolesResource;
+import org.keycloak.admin.client.resource.UsersResource;
 import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
 import org.springframework.data.domain.Page;
@@ -34,6 +37,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
+@Slf4j
 public class ApplicationService {
 
     private final ApplicationRepository applicationRepository;
@@ -192,6 +196,10 @@ public class ApplicationService {
             }
         }
 
+        if (savedApp.getName() != null && !savedApp.getName().isBlank()) {
+            createAccessRole(savedApp);
+        }
+
         entityManager.flush();
         return applicationRepository.findById(savedApp.getId())
                 .orElseThrow(() -> new ApplicationNotFoundException(savedApp.getId()));
@@ -255,9 +263,12 @@ public class ApplicationService {
     @Transactional
     public void createAccessRole(Application app) {
         RolesResource rolesResource = keycloakAdminClient.realm(getRealm()).roles();
+        createRoleIfNotExists(rolesResource, getAccessRoleName(app), "Grants basic access to " + app.getName());
+    }
+
+    private String getAccessRoleName(Application app) {
         String appNameUpper = app.getName().toUpperCase().replaceAll("\\s+", "_");
-        String accessRoleName = "APP_" + appNameUpper + "_ACCESS";
-        createRoleIfNotExists(rolesResource, accessRoleName, "Grants basic access to " + app.getName());
+        return "APP_" + appNameUpper + "_ACCESS";
     }
 
     @Transactional
@@ -301,27 +312,39 @@ public class ApplicationService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
 
-        String realm = (app.getRealm() != null && !app.getRealm().isBlank()) ? app.getRealm() : getRealm();
+        String localRealm = getRealm();
+        String realm = (app.getRealm() != null && !app.getRealm().isBlank()) ? app.getRealm() : localRealm;
 
         if (roleName.startsWith("ROLE_") || roleName.startsWith("APP_")) {
-            RolesResource rolesResource = keycloakAdminClient.realm(getRealm()).roles();
-            RoleRepresentation role = rolesResource.get(roleName).toRepresentation();
-            keycloakAdminClient.realm(getRealm()).users().get(user.getProviderUserId()).roles().realmLevel()
-                    .add(List.of(role));
+            RolesResource rolesResource = keycloakAdminClient.realm(localRealm).roles();
+            if (app.getName() != null && roleName.equals(getAccessRoleName(app))) {
+                createRoleIfNotExists(rolesResource, roleName, "Grants basic access to " + app.getName());
+            }
+            RoleRepresentation role;
+            try {
+                role = rolesResource.get(roleName).toRepresentation();
+            } catch (NotFoundException e) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Role not found: " + roleName);
+            }
+            try {
+                keycloakAdminClient.realm(localRealm).users().get(user.getProviderUserId()).roles().realmLevel()
+                        .add(List.of(role));
+            } catch (NotFoundException e) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in Keycloak");
+            }
         } else if (app.getClientId() != null && !app.getClientId().isBlank()) {
-            var clientResource = getClientResource(realm, app.getClientId());
-            RoleRepresentation role = clientResource.roles().get(roleName).toRepresentation();
+            String clientUuid = getClientUuid(realm, app.getClientId());
+            var clientResource = getKeycloakAdminClient(realm).realm(realm).clients().get(clientUuid);
+            RoleRepresentation role;
+            try {
+                role = clientResource.roles().get(roleName).toRepresentation();
+            } catch (NotFoundException e) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Client role not found: " + roleName);
+            }
 
-            String username = keycloakAdminClient.realm(getRealm()).users().get(user.getProviderUserId())
-                    .toRepresentation().getUsername();
-            UserRepresentation targetUser = getKeycloakAdminClient(realm).realm(realm).users().search(username).stream()
-                    .filter(u -> u.getUsername().equalsIgnoreCase(username))
-                    .findFirst()
-                    .orElseThrow(
-                            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in target realm"));
-
-            getKeycloakAdminClient(realm).realm(realm).users().get(targetUser.getId()).roles()
-                    .clientLevel(getClientUuid(realm, app.getClientId())).add(List.of(role));
+            String targetUserId = resolveTargetUserId(realm, user, true);
+            getKeycloakAdminClient(realm).realm(realm).users().get(targetUserId).roles()
+                    .clientLevel(clientUuid).add(List.of(role));
         }
     }
 
@@ -331,28 +354,138 @@ public class ApplicationService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
 
-        String realm = (app.getRealm() != null && !app.getRealm().isBlank()) ? app.getRealm() : getRealm();
+        String localRealm = getRealm();
+        String realm = (app.getRealm() != null && !app.getRealm().isBlank()) ? app.getRealm() : localRealm;
 
         if (roleName.startsWith("ROLE_") || roleName.startsWith("APP_")) {
-            RolesResource rolesResource = keycloakAdminClient.realm(getRealm()).roles();
-            RoleRepresentation role = rolesResource.get(roleName).toRepresentation();
-            keycloakAdminClient.realm(getRealm()).users().get(user.getProviderUserId()).roles().realmLevel()
-                    .remove(List.of(role));
+            RolesResource rolesResource = keycloakAdminClient.realm(localRealm).roles();
+            RoleRepresentation role;
+            try {
+                role = rolesResource.get(roleName).toRepresentation();
+            } catch (NotFoundException e) {
+                return;
+            }
+            try {
+                keycloakAdminClient.realm(localRealm).users().get(user.getProviderUserId()).roles().realmLevel()
+                        .remove(List.of(role));
+            } catch (NotFoundException e) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in Keycloak");
+            }
         } else if (app.getClientId() != null && !app.getClientId().isBlank()) {
-            var clientResource = getClientResource(realm, app.getClientId());
-            RoleRepresentation role = clientResource.roles().get(roleName).toRepresentation();
+            String clientUuid = getClientUuid(realm, app.getClientId());
+            var clientResource = getKeycloakAdminClient(realm).realm(realm).clients().get(clientUuid);
+            RoleRepresentation role;
+            try {
+                role = clientResource.roles().get(roleName).toRepresentation();
+            } catch (NotFoundException e) {
+                return;
+            }
 
-            String username = keycloakAdminClient.realm(getRealm()).users().get(user.getProviderUserId())
-                    .toRepresentation().getUsername();
-            UserRepresentation targetUser = getKeycloakAdminClient(realm).realm(realm).users().search(username).stream()
-                    .filter(u -> u.getUsername().equalsIgnoreCase(username))
-                    .findFirst()
-                    .orElseThrow(
-                            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in target realm"));
-
-            getKeycloakAdminClient(realm).realm(realm).users().get(targetUser.getId()).roles()
-                    .clientLevel(getClientUuid(realm, app.getClientId())).remove(List.of(role));
+            String targetUserId = resolveTargetUserId(realm, user, false);
+            if (targetUserId == null) {
+                return;
+            }
+            getKeycloakAdminClient(realm).realm(realm).users().get(targetUserId).roles()
+                    .clientLevel(clientUuid).remove(List.of(role));
         }
+    }
+
+    private String resolveTargetUserId(String targetRealm, User user, boolean createIfMissing) {
+        String localRealm = getRealm();
+        if (targetRealm != null && targetRealm.equalsIgnoreCase(localRealm)
+                && user.getProviderUserId() != null && !user.getProviderUserId().isBlank()) {
+            return user.getProviderUserId();
+        }
+
+        UserRepresentation sourceUser = null;
+        if (user.getProviderUserId() != null && !user.getProviderUserId().isBlank()) {
+            try {
+                sourceUser = keycloakAdminClient.realm(localRealm).users()
+                        .get(user.getProviderUserId()).toRepresentation();
+            } catch (NotFoundException e) {
+                log.debug("Source user {} not found in local realm {}; falling back to local DB fields",
+                        user.getProviderUserId(), localRealm);
+            }
+        }
+
+        String username = (sourceUser != null && sourceUser.getUsername() != null && !sourceUser.getUsername().isBlank())
+                ? sourceUser.getUsername()
+                : user.getUsername();
+
+        UsersResource targetUsersResource = getKeycloakAdminClient(targetRealm).realm(targetRealm).users();
+        UserRepresentation targetUser = findUserByUsername(targetUsersResource, username);
+        if (targetUser != null) {
+            return targetUser.getId();
+        }
+
+        if (!createIfMissing) {
+            return null;
+        }
+
+        log.info("Provisioning user '{}' in target realm '{}' for client role assignment", username, targetRealm);
+        UserRepresentation newTargetUser = new UserRepresentation();
+        newTargetUser.setUsername(username);
+        String email = (sourceUser != null && sourceUser.getEmail() != null) ? sourceUser.getEmail() : user.getEmail();
+        newTargetUser.setEmail(email);
+        newTargetUser.setEnabled(true);
+        newTargetUser.setEmailVerified(email != null);
+        String firstName = (sourceUser != null && sourceUser.getFirstName() != null)
+                ? sourceUser.getFirstName()
+                : user.getFirstName();
+        String lastName = (sourceUser != null && sourceUser.getLastName() != null)
+                ? sourceUser.getLastName()
+                : user.getLastName();
+        newTargetUser.setFirstName(firstName);
+        newTargetUser.setLastName(lastName);
+
+        try (Response response = targetUsersResource.create(newTargetUser)) {
+            int status = response.getStatus();
+            if (status == 201) {
+                if (response.getLocation() != null) {
+                    return response.getLocation().getPath().replaceAll(".*/([^/]+)$", "$1");
+                }
+                UserRepresentation created = findUserByUsername(targetUsersResource, username);
+                if (created != null) {
+                    return created.getId();
+                }
+                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                        "Created user in target realm '" + targetRealm + "' but could not resolve ID");
+            }
+            if (status == 409) {
+                UserRepresentation existing = findUserByUsername(targetUsersResource, username);
+                if (existing != null) {
+                    return existing.getId();
+                }
+            }
+            String error = response.readEntity(String.class);
+            log.error("Failed to provision user '{}' in target realm '{}'. Status: {}, Error: {}",
+                    username, targetRealm, status, error);
+            throw new ResponseStatusException(HttpStatus.valueOf(status),
+                    "Failed to create user in target realm '" + targetRealm + "'");
+        }
+    }
+
+    private UserRepresentation findUserByUsername(UsersResource usersResource, String username) {
+        if (username == null || username.isBlank()) {
+            return null;
+        }
+        List<UserRepresentation> exactMatches = usersResource.search(username, true);
+        if (exactMatches != null) {
+            Optional<UserRepresentation> match = exactMatches.stream()
+                    .filter(u -> username.equalsIgnoreCase(u.getUsername()))
+                    .findFirst();
+            if (match.isPresent()) {
+                return match.get();
+            }
+        }
+        List<UserRepresentation> fallbackMatches = usersResource.search(username);
+        if (fallbackMatches != null) {
+            return fallbackMatches.stream()
+                    .filter(u -> username.equalsIgnoreCase(u.getUsername()))
+                    .findFirst()
+                    .orElse(null);
+        }
+        return null;
     }
 
     private org.keycloak.admin.client.resource.ClientResource getClientResource(String realm, String clientId) {
@@ -420,14 +553,17 @@ public class ApplicationService {
 
     public Keycloak getKeycloakAdminClient(String realm) {
         String adminRealm = properties.getKeycloak().getAdmin().getRealm();
-        if (realm != null && !realm.equalsIgnoreCase(adminRealm)) {
+        if (realm != null && adminRealm != null && !realm.equalsIgnoreCase(adminRealm)) {
             return masterKeycloakAdminClient;
         }
         return keycloakAdminClient;
     }
 
     private String getRealm() {
-        return properties.getKeycloak().getRealm();
+        if (properties.getKeycloak().getRealm() != null && !properties.getKeycloak().getRealm().isBlank()) {
+            return properties.getKeycloak().getRealm();
+        }
+        return properties.getKeycloak().getAdmin().getRealm();
     }
 
     private void createRoleIfNotExists(RolesResource rolesResource, String name, String description) {

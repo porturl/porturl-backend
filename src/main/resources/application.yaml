@@ -82,6 +82,8 @@ logging:
     org.friesoft.porturl: DEBUG
 server:
   forward-headers-strategy: FRAMEWORK
+  error:
+    include-message: always
 spring:
   servlet:
     multipart:
