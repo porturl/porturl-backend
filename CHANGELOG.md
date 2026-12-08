@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.11.2](https://github.com/porturl/porturl-backend/compare/v0.11.1...v0.11.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **prod:** bump io.swagger.core.v3:swagger-annotations ([#167](https://github.com/porturl/porturl-backend/issues/167)) ([cc186c0](https://github.com/porturl/porturl-backend/commit/cc186c0c89cbabf79177e7aaca3eeebff87079ac))
+* **prod:** bump io.swagger.core.v3:swagger-annotations ([#196](https://github.com/porturl/porturl-backend/issues/196)) ([ba27691](https://github.com/porturl/porturl-backend/commit/ba276915a7f464c7a980153379fab9fa4d532b88))
+* **prod:** bump io.swagger.core.v3:swagger-annotations ([#215](https://github.com/porturl/porturl-backend/issues/215)) ([6eb7e0b](https://github.com/porturl/porturl-backend/commit/6eb7e0bb95a17d5f7424b345eec12676d6449143))
+* **prod:** bump io.swagger.core.v3:swagger-annotations ([#217](https://github.com/porturl/porturl-backend/issues/217)) ([2f9dd14](https://github.com/porturl/porturl-backend/commit/2f9dd1437aeca36782480e549d6e7bef0e92f506))
+* **prod:** bump io.swagger.core.v3:swagger-annotations ([#221](https://github.com/porturl/porturl-backend/issues/221)) ([820c7c1](https://github.com/porturl/porturl-backend/commit/820c7c15c253930b93079a551d43df8853e5f8cd))
+* **prod:** bump io.swagger.core.v3:swagger-annotations ([#225](https://github.com/porturl/porturl-backend/issues/225)) ([ffcda6a](https://github.com/porturl/porturl-backend/commit/ffcda6a33ca0c02fb00864c589925cac04b1aaa9))
+* **prod:** bump logback from 1.5.32 to 1.5.33 ([#176](https://github.com/porturl/porturl-backend/issues/176)) ([c672043](https://github.com/porturl/porturl-backend/commit/c672043d48008d049b365584e5f735684bd477d3))
+* **prod:** bump logback from 1.5.33 to 1.5.34 ([#178](https://github.com/porturl/porturl-backend/issues/178)) ([f74aa62](https://github.com/porturl/porturl-backend/commit/f74aa6257dca673e44648b85767bd1917b9d9bd8))
+* **prod:** bump logback from 1.5.34 to 1.5.37 ([#195](https://github.com/porturl/porturl-backend/issues/195)) ([ad8566e](https://github.com/porturl/porturl-backend/commit/ad8566e20aa8c19fddfa97e57d9cf4fe2fdcaa43))
+* **prod:** bump logback from 1.5.37 to 1.5.38 ([#201](https://github.com/porturl/porturl-backend/issues/201)) ([2c305be](https://github.com/porturl/porturl-backend/commit/2c305bebc409fd043b8cf87bfff6a123d0baa578))
+* **prod:** bump logbackAccess from 2.0.12 to 2.0.13 ([#202](https://github.com/porturl/porturl-backend/issues/202)) ([0ae0b39](https://github.com/porturl/porturl-backend/commit/0ae0b393904aef25664f7b976cfc1d0c8c588091))
+* **prod:** bump logbackAccess from 2.0.13 to 2.0.14 ([#212](https://github.com/porturl/porturl-backend/issues/212)) ([c92975e](https://github.com/porturl/porturl-backend/commit/c92975e6c7ab64326a7ce579205dc60ce24d1a3c))
+* **prod:** bump logbackAccess from 2.0.14 to 2.0.16 ([#227](https://github.com/porturl/porturl-backend/issues/227)) ([0156d30](https://github.com/porturl/porturl-backend/commit/0156d30dc2fcc6afaed42b0ab195c6b746f211dc))
+* **prod:** bump org.keycloak:keycloak-admin-client ([#199](https://github.com/porturl/porturl-backend/issues/199)) ([54e9ae5](https://github.com/porturl/porturl-backend/commit/54e9ae5e7d2164b04477ed12eaa910c7dfa956f7))
+* **prod:** bump org.keycloak:keycloak-admin-client ([#208](https://github.com/porturl/porturl-backend/issues/208)) ([78ac9b1](https://github.com/porturl/porturl-backend/commit/78ac9b140deb74cee28e71ea656b067590c64912))
+* **prod:** bump org.keycloak:keycloak-admin-client ([#216](https://github.com/porturl/porturl-backend/issues/216)) ([df4c658](https://github.com/porturl/porturl-backend/commit/df4c65890fdba940a50553625b6b0d91fee6e9e5))
+* **prod:** bump org.projectlombok:lombok from 1.18.46 to 1.18.48 ([#222](https://github.com/porturl/porturl-backend/issues/222)) ([e929544](https://github.com/porturl/porturl-backend/commit/e929544edda2f23c348e851b079d715630a1fae4))
+* **prod:** bump org.springframework.boot from 4.0.6 to 4.0.7 ([#185](https://github.com/porturl/porturl-backend/issues/185)) ([b9c54fb](https://github.com/porturl/porturl-backend/commit/b9c54fb75789f187f7252c27f69a7d933da82115))
+* **prod:** bump org.springframework.boot from 4.0.7 to 4.0.8 ([#219](https://github.com/porturl/porturl-backend/issues/219)) ([33f771e](https://github.com/porturl/porturl-backend/commit/33f771ec0446d8c91d4dce6e8b3be8ee52603348))
+* **prod:** bump org.springframework.boot from 4.0.8 to 4.0.9 ([#224](https://github.com/porturl/porturl-backend/issues/224)) ([e7a68b9](https://github.com/porturl/porturl-backend/commit/e7a68b9273d8993bfc304b13a22aee14c99c1ff0))
+* **prod:** bump org.springframework.cloud:spring-cloud-dependencies ([#184](https://github.com/porturl/porturl-backend/issues/184)) ([7ccaf22](https://github.com/porturl/porturl-backend/commit/7ccaf22e9dd81b75f9c727abc9953b6b1ff6296c))
+* **prod:** bump org.springframework.cloud:spring-cloud-dependencies ([#223](https://github.com/porturl/porturl-backend/issues/223)) ([c71733f](https://github.com/porturl/porturl-backend/commit/c71733f09f5500b998fa57c407a89aec84163935))
+* **prod:** update dependency org.keycloak:keycloak-admin-client to v26.0.13 ([#248](https://github.com/porturl/porturl-backend/issues/248)) ([e5bfe67](https://github.com/porturl/porturl-backend/commit/e5bfe672a9fa488c20785b6ea915f0f47a848401))
+* **prod:** update dependency org.springframework.cloud:spring-cloud-dependencies to v2025.1.5 ([#249](https://github.com/porturl/porturl-backend/issues/249)) ([70a7a5a](https://github.com/porturl/porturl-backend/commit/70a7a5af438efe246789c7917ad2220862e393fe))
+
 ## [0.11.1](https://github.com/porturl/porturl-backend/compare/v0.11.0...v0.11.1) (2026-05-09)
 
 
