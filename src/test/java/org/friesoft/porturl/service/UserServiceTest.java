@@ -247,11 +247,170 @@ class UserServiceTest {
         org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User();
         dto.setUsername("new-username");
         dto.setEmail("new@test.com");
+        dto.setFirstName("Jane");
+        dto.setLastName("Doe");
+        dto.setImage("avatar-1.png");
 
         User result = userService.update(1L, dto);
 
         assertEquals("new-username", result.getUsername());
-        verify(kcUserResource).update(any());
+        assertEquals("new@test.com", result.getEmail());
+        assertEquals("Jane", result.getFirstName());
+        assertEquals("Doe", result.getLastName());
+        assertEquals("avatar-1.png", result.getImage());
+        verify(kcUserResource).update(argThat(rep ->
+                "new-username".equals(rep.getUsername())
+                        && "new@test.com".equals(rep.getEmail())
+                        && "Jane".equals(rep.getFirstName())
+                        && "Doe".equals(rep.getLastName())
+        ));
+    }
+
+    @Test
+    void update_imageOnly_doesNotCallKeycloak() {
+        User user = new User();
+        user.setId(1L);
+        user.setProviderUserId("kc-123");
+        user.setUsername("alice");
+        user.setEmail("alice@example.com");
+        user.setFirstName("Alice");
+        user.setLastName("Smith");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(userRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User();
+        dto.setUsername("alice");
+        dto.setEmail("alice@example.com");
+        dto.setFirstName("Alice");
+        dto.setLastName("Smith");
+        dto.setImage("profile-pic.png");
+
+        User result = userService.update(1L, dto);
+
+        assertEquals("profile-pic.png", result.getImage());
+        verifyNoInteractions(keycloakAdminClient, masterKeycloakAdminClient);
+    }
+
+    @Test
+    void update_syncsUsernameEmailAndNamesToCrossRealm() {
+        User user = new User();
+        user.setId(1L);
+        user.setProviderUserId("kc-local-1");
+        user.setUsername("alice");
+        user.setEmail("alice@old.com");
+        user.setFirstName("Alice");
+        user.setLastName("Old");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(userRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        // Local realm mocks
+        RealmResource localRealmResource = mock(RealmResource.class);
+        UsersResource localUsersResource = mock(UsersResource.class);
+        org.keycloak.admin.client.resource.UserResource localUserResource = mock(
+                org.keycloak.admin.client.resource.UserResource.class);
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(localRealmResource);
+        when(localRealmResource.users()).thenReturn(localUsersResource);
+        when(localUsersResource.get("kc-local-1")).thenReturn(localUserResource);
+        UserRepresentation localKcUser = new UserRepresentation();
+        localKcUser.setId("kc-local-1");
+        localKcUser.setUsername("alice");
+        when(localUserResource.toRepresentation()).thenReturn(localKcUser);
+
+        // Cross-realm app configured in "demo" realm
+        org.friesoft.porturl.entities.Application crossApp = new org.friesoft.porturl.entities.Application();
+        crossApp.setId(5L);
+        crossApp.setRealm("demo");
+        when(applicationRepository.findAll()).thenReturn(List.of(crossApp));
+
+        // Cross-realm mocks
+        RealmResource demoRealmResource = mock(RealmResource.class);
+        UsersResource demoUsersResource = mock(UsersResource.class);
+        org.keycloak.admin.client.resource.UserResource demoUserResource = mock(
+                org.keycloak.admin.client.resource.UserResource.class);
+        when(masterKeycloakAdminClient.realm("demo")).thenReturn(demoRealmResource);
+        when(demoRealmResource.users()).thenReturn(demoUsersResource);
+
+        UserRepresentation demoKcUser = new UserRepresentation();
+        demoKcUser.setId("kc-demo-99");
+        demoKcUser.setUsername("alice");
+        demoKcUser.setEmail("alice@old.com");
+        when(demoUsersResource.search("alice", true)).thenReturn(List.of(demoKcUser));
+        when(demoUsersResource.get("kc-demo-99")).thenReturn(demoUserResource);
+
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User();
+        dto.setUsername("alice2");
+        dto.setEmail("alice@new.com");
+        dto.setFirstName("Alicia");
+        dto.setLastName("New");
+        dto.setImage("local-only.png");
+
+        User result = userService.update(1L, dto);
+
+        assertEquals("alice2", result.getUsername());
+        assertEquals("local-only.png", result.getImage());
+        verify(localUserResource).update(argThat(rep ->
+                "alice2".equals(rep.getUsername())
+                        && "alice@new.com".equals(rep.getEmail())
+                        && "Alicia".equals(rep.getFirstName())
+                        && "New".equals(rep.getLastName())));
+        verify(demoUserResource).update(argThat(rep ->
+                "alice2".equals(rep.getUsername())
+                        && "alice@new.com".equals(rep.getEmail())
+                        && "Alicia".equals(rep.getFirstName())
+                        && "New".equals(rep.getLastName())));
+    }
+
+    @Test
+    void update_rollsBackLocalKeycloakWhenCrossRealmRejectsChange() {
+        User user = new User();
+        user.setId(1L);
+        user.setProviderUserId("kc-local-1");
+        user.setUsername("alice");
+        user.setEmail("alice@old.com");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(userRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        RealmResource localRealmResource = mock(RealmResource.class);
+        UsersResource localUsersResource = mock(UsersResource.class);
+        org.keycloak.admin.client.resource.UserResource localUserResource = mock(
+                org.keycloak.admin.client.resource.UserResource.class);
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(localRealmResource);
+        when(localRealmResource.users()).thenReturn(localUsersResource);
+        when(localUsersResource.get("kc-local-1")).thenReturn(localUserResource);
+        UserRepresentation localKcUser = new UserRepresentation();
+        localKcUser.setId("kc-local-1");
+        localKcUser.setUsername("alice");
+        localKcUser.setEmail("alice@old.com");
+        when(localUserResource.toRepresentation()).thenReturn(localKcUser);
+
+        org.friesoft.porturl.entities.Application crossApp = new org.friesoft.porturl.entities.Application();
+        crossApp.setId(5L);
+        crossApp.setRealm("demo");
+        when(applicationRepository.findAll()).thenReturn(List.of(crossApp));
+
+        RealmResource demoRealmResource = mock(RealmResource.class);
+        UsersResource demoUsersResource = mock(UsersResource.class);
+        org.keycloak.admin.client.resource.UserResource demoUserResource = mock(
+                org.keycloak.admin.client.resource.UserResource.class);
+        when(masterKeycloakAdminClient.realm("demo")).thenReturn(demoRealmResource);
+        when(demoRealmResource.users()).thenReturn(demoUsersResource);
+
+        UserRepresentation demoKcUser = new UserRepresentation();
+        demoKcUser.setId("kc-demo-99");
+        demoKcUser.setUsername("alice");
+        when(demoUsersResource.search("alice", true)).thenReturn(List.of(demoKcUser));
+        when(demoUsersResource.get("kc-demo-99")).thenReturn(demoUserResource);
+
+        doThrow(new jakarta.ws.rs.WebApplicationException(409)).when(demoUserResource).update(any());
+
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User();
+        dto.setUsername("taken");
+        dto.setEmail("alice@old.com");
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> userService.update(1L, dto));
+        assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+        // Local realm updated once and then rolled back once
+        verify(localUserResource, times(2)).update(any());
     }
 
     @Test
@@ -260,11 +419,15 @@ class UserServiceTest {
         user1.setId(1L);
         user1.setUsername("abc");
         user1.setEmail("test@abc.com");
+        user1.setFirstName("Ada");
+        user1.setLastName("Lovelace");
 
         User user2 = new User();
         user2.setId(2L);
         user2.setUsername("xyz");
         user2.setEmail("test@xyz.com");
+        user2.setFirstName("Grace");
+        user2.setLastName("Hopper");
 
         when(userRepository.findAll(any(Sort.class))).thenReturn(List.of(user1, user2));
 
@@ -272,6 +435,12 @@ class UserServiceTest {
 
         assertEquals(1, result.getTotalElements());
         assertEquals("abc", result.getContent().get(0).getUsername());
+        assertEquals("Ada", result.getContent().get(0).getFirstName());
+        assertEquals("Lovelace", result.getContent().get(0).getLastName());
+
+        Page<org.friesoft.porturl.dto.User> byName = userService.findAll(PageRequest.of(0, 10), "grace hopper");
+        assertEquals(1, byName.getTotalElements());
+        assertEquals("xyz", byName.getContent().get(0).getUsername());
     }
 
     @Test
@@ -358,8 +527,6 @@ class UserServiceTest {
         app.setRealm("test-realm");
         when(applicationRepository.findAll()).thenReturn(List.of(app));
 
-        when(usersResource.search("testuser")).thenReturn(List.of(kcUser));
-        
         org.keycloak.admin.client.resource.ClientsResource clientsResource = mock(org.keycloak.admin.client.resource.ClientsResource.class);
         when(realmResource.clients()).thenReturn(clientsResource);
         

@@ -28,7 +28,9 @@ public class CustomGrantedAuthoritiesExtractor {
     @Transactional
     public synchronized Collection<GrantedAuthority> extractAuthorities(Jwt jwt) {
         String providerUserId = jwt.getSubject();
-        String email = jwt.getClaimAsString("email");
+        String email = org.friesoft.porturl.service.UserService.normalizeBlank(jwt.getClaimAsString("email"));
+        String firstName = org.friesoft.porturl.service.UserService.normalizeBlank(jwt.getClaimAsString("given_name"));
+        String lastName = org.friesoft.porturl.service.UserService.normalizeBlank(jwt.getClaimAsString("family_name"));
         String username = jwt.getClaimAsString("preferred_username");
         if (username == null) {
             username = email;
@@ -45,6 +47,12 @@ public class CustomGrantedAuthoritiesExtractor {
                     if (user.getEmail() == null && email != null) {
                         user.setEmail(email);
                     }
+                    if (user.getFirstName() == null && firstName != null) {
+                        user.setFirstName(firstName);
+                    }
+                    if (user.getLastName() == null && lastName != null) {
+                        user.setLastName(lastName);
+                    }
                     return userRepository.save(user);
                 }))
                 .orElseGet(() -> {
@@ -52,6 +60,8 @@ public class CustomGrantedAuthoritiesExtractor {
                     newUser.setProviderUserId(providerUserId);
                     newUser.setUsername(finalUsername);
                     newUser.setEmail(email);
+                    newUser.setFirstName(firstName);
+                    newUser.setLastName(lastName);
                     return userRepository.save(newUser);
                 });
 

@@ -1,6 +1,7 @@
 {
   "realm": "porturl-local",
   "enabled": true,
+  "editUsernameAllowed": true,
   "roles": {
     "realm": [
       {

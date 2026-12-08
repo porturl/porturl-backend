@@ -1,14 +1,20 @@
 package org.friesoft.porturl.service;
 
-import lombok.extern.slf4j.Slf4j;
-import org.keycloak.representations.idm.UserRepresentation;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
+import lombok.extern.slf4j.Slf4j;
 import org.friesoft.porturl.config.PorturlProperties;
+import org.friesoft.porturl.entities.Application;
 import org.friesoft.porturl.entities.User;
 import org.friesoft.porturl.repositories.ApplicationRepository;
 import org.friesoft.porturl.repositories.UserRepository;
 import org.keycloak.admin.client.Keycloak;
+import org.keycloak.admin.client.resource.IdentityProvidersResource;
+import org.keycloak.admin.client.resource.UserResource;
+import org.keycloak.admin.client.resource.UsersResource;
+import org.keycloak.representations.idm.IdentityProviderRepresentation;
 import org.keycloak.representations.idm.RoleRepresentation;
+import org.keycloak.representations.idm.UserRepresentation;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -23,11 +29,15 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
@@ -41,6 +51,7 @@ public class UserService {
     private final PorturlProperties properties;
 
     private static final Set<String> INTERNAL_ROLES = Set.of("uma_authorization", "offline_access", "FACTOR_BEARER");
+    private static final Pattern REALM_FROM_ISSUER_PATTERN = Pattern.compile("/realms/([^/?#]+)");
 
     public UserService(UserRepository userRepository,
                        ApplicationRepository applicationRepository,
@@ -66,6 +77,14 @@ public class UserService {
             return keycloakAdminClient;
         }
         return masterKeycloakAdminClient;
+    }
+
+    public static String normalizeBlank(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     public Optional<User> findByProviderUserId(String providerUserId) {
@@ -126,12 +145,16 @@ public class UserService {
         String subject = authentication.getName();
         String username = subject;
         String email = null;
+        String firstName = null;
+        String lastName = null;
         if (authentication.getPrincipal() instanceof org.springframework.security.oauth2.jwt.Jwt jwt) {
             String preferred = jwt.getClaimAsString("preferred_username");
             if (preferred != null && preferred.length() >= 3) {
                 username = preferred;
             }
-            email = jwt.getClaimAsString("email");
+            email = normalizeBlank(jwt.getClaimAsString("email"));
+            firstName = normalizeBlank(jwt.getClaimAsString("given_name"));
+            lastName = normalizeBlank(jwt.getClaimAsString("family_name"));
         }
         if (username == null || username.length() < 3) {
             username = "user_" + (subject != null ? subject : UUID.randomUUID().toString());
@@ -140,15 +163,35 @@ public class UserService {
         newUser.setProviderUserId(subject);
         newUser.setUsername(username);
         newUser.setEmail(email);
+        newUser.setFirstName(firstName);
+        newUser.setLastName(lastName);
         return userRepository.save(newUser);
     }
 
     public User updateCurrentUser(org.friesoft.porturl.dto.UserUpdateRequest request) {
         User user = getCurrentUser();
+        String previousUsername = user.getUsername();
+        String previousFirstName = user.getFirstName();
+        String previousLastName = user.getLastName();
+
         if (request.getImage() != null) {
-            user.setImage(request.getImage());
+            user.setImage(normalizeBlank(request.getImage()));
         }
-        return userRepository.save(user);
+        if (request.getFirstName() != null) {
+            user.setFirstName(normalizeBlank(request.getFirstName()));
+        }
+        if (request.getLastName() != null) {
+            user.setLastName(normalizeBlank(request.getLastName()));
+        }
+
+        boolean keycloakFieldsChanged = !Objects.equals(previousFirstName, user.getFirstName())
+                || !Objects.equals(previousLastName, user.getLastName());
+
+        User savedUser = userRepository.save(user);
+        if (keycloakFieldsChanged) {
+            syncUserAttributesToKeycloak(savedUser, previousUsername, false);
+        }
+        return savedUser;
     }
 
     public User findById(Long id) {
@@ -158,19 +201,26 @@ public class UserService {
 
     public User save(org.friesoft.porturl.dto.User userDto) {
         String realm = getRealm();
-        
-        // 1. Create in Keycloak
+        String username = normalizeBlank(userDto.getUsername());
+        String email = normalizeBlank(userDto.getEmail());
+        String firstName = normalizeBlank(userDto.getFirstName());
+        String lastName = normalizeBlank(userDto.getLastName());
+        String image = normalizeBlank(userDto.getImage());
+
+        // 1. Create in Keycloak (profile picture stays strictly in PortUrl)
         UserRepresentation kcUser = new UserRepresentation();
-        kcUser.setUsername(userDto.getUsername());
-        kcUser.setEmail(userDto.getEmail());
+        kcUser.setUsername(username);
+        kcUser.setEmail(email);
+        kcUser.setFirstName(firstName);
+        kcUser.setLastName(lastName);
         kcUser.setEnabled(true);
-        kcUser.setEmailVerified(userDto.getEmail() != null);
+        kcUser.setEmailVerified(email != null);
 
         try (Response response = keycloakAdminClient.realm(realm).users().create(kcUser)) {
             if (response.getStatus() != 201) {
                 if (response.getStatus() == 409) {
                     // User might already exist in Keycloak, try to find them by username
-                    List<UserRepresentation> existing = keycloakAdminClient.realm(realm).users().search(userDto.getUsername(), true);
+                    List<UserRepresentation> existing = keycloakAdminClient.realm(realm).users().search(username, true);
                     if (!existing.isEmpty()) {
                         kcUser = existing.get(0);
                     } else {
@@ -190,54 +240,308 @@ public class UserService {
 
         // 2. Create in local DB
         User user = new User();
-        user.setUsername(userDto.getUsername());
-        user.setEmail(userDto.getEmail());
+        user.setUsername(username);
+        user.setEmail(email);
+        user.setFirstName(firstName != null ? firstName : normalizeBlank(kcUser.getFirstName()));
+        user.setLastName(lastName != null ? lastName : normalizeBlank(kcUser.getLastName()));
         user.setProviderUserId(kcUser.getId());
-        user.setImage(userDto.getImage());
+        user.setImage(image);
         return userRepository.save(user);
     }
 
     public User update(Long id, org.friesoft.porturl.dto.User userDto) {
         User user = findById(id);
-        
-        if (userDto.getUsername() != null) {
-            user.setUsername(userDto.getUsername());
+
+        String previousUsername = user.getUsername();
+        String previousEmail = user.getEmail();
+        String previousFirstName = user.getFirstName();
+        String previousLastName = user.getLastName();
+
+        String newUsername = userDto.getUsername() != null ? normalizeBlank(userDto.getUsername()) : previousUsername;
+        if (newUsername == null || newUsername.length() < 3) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Username must be at least 3 characters");
         }
-        user.setEmail(userDto.getEmail()); // Email can be set to null
+        String newEmail = normalizeBlank(userDto.getEmail());
+        String newFirstName = normalizeBlank(userDto.getFirstName());
+        String newLastName = normalizeBlank(userDto.getLastName());
+        String newImage = normalizeBlank(userDto.getImage());
+
+        if (!Objects.equals(previousUsername, newUsername)) {
+            userRepository.findByUsername(newUsername)
+                    .filter(existing -> !Objects.equals(existing.getId(), id))
+                    .ifPresent(existing -> {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "Username already exists");
+                    });
+        }
+        if (newEmail != null && !Objects.equals(previousEmail, newEmail)) {
+            userRepository.findByEmail(newEmail)
+                    .filter(existing -> !Objects.equals(existing.getId(), id))
+                    .ifPresent(existing -> {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already exists");
+                    });
+        }
+
+        user.setUsername(newUsername);
+        user.setEmail(newEmail);
+        user.setFirstName(newFirstName);
+        user.setLastName(newLastName);
         if (userDto.getProviderUserId() != null) {
             user.setProviderUserId(userDto.getProviderUserId());
         }
-        if (userDto.getImage() != null) {
-            user.setImage(userDto.getImage());
-        }
+        // Profile picture is stored in PortUrl only, never synced to Keycloak
+        user.setImage(newImage);
+
+        boolean emailChanged = !Objects.equals(previousEmail, newEmail);
+        boolean keycloakFieldsChanged = !Objects.equals(previousUsername, newUsername)
+                || emailChanged
+                || !Objects.equals(previousFirstName, newFirstName)
+                || !Objects.equals(previousLastName, newLastName);
+
         User savedUser = userRepository.save(user);
 
-        // Sync with Keycloak
-        if (savedUser.getProviderUserId() != null) {
-            try {
-                String realm = getRealm();
-                UserRepresentation kcUser = keycloakAdminClient.realm(realm).users().get(savedUser.getProviderUserId()).toRepresentation();
-                kcUser.setEmail(savedUser.getEmail());
-                kcUser.setUsername(savedUser.getUsername());
-                keycloakAdminClient.realm(realm).users().get(savedUser.getProviderUserId()).update(kcUser);
-            } catch (Exception e) {
-                // Log warning but don't fail the local update
-            }
+        if (keycloakFieldsChanged) {
+            syncUserAttributesToKeycloak(savedUser, previousUsername, emailChanged);
         }
 
         return savedUser;
     }
 
+    private record RealmUserRollback(String realm, String kcUserId, UserRepresentation previousState) {
+    }
+
+    private void syncUserAttributesToKeycloak(User savedUser, String previousUsername, boolean emailChanged) {
+        String localRealm = getRealm();
+        List<RealmUserRollback> updatedRealms = new ArrayList<>();
+
+        try {
+            // 1. Update in local Keycloak realm
+            if (savedUser.getProviderUserId() != null && !savedUser.getProviderUserId().isBlank()) {
+                UserResource localUserResource = keycloakAdminClient.realm(localRealm).users().get(savedUser.getProviderUserId());
+                UserRepresentation kcUser = localUserResource.toRepresentation();
+                if (kcUser != null) {
+                    UserRepresentation snapshot = copyIdentityFields(kcUser);
+                    applyIdentityFields(kcUser, savedUser, emailChanged);
+                    localUserResource.update(kcUser);
+                    updatedRealms.add(new RealmUserRollback(localRealm, savedUser.getProviderUserId(), snapshot));
+                }
+            }
+
+            // 2. Propagate identity changes to cross-realms where this user exists
+            Set<String> crossRealms = discoverCrossRealms(localRealm);
+            for (String targetRealm : crossRealms) {
+                syncUserInTargetRealm(targetRealm, previousUsername, savedUser, emailChanged, updatedRealms);
+            }
+        } catch (WebApplicationException e) {
+            rollbackKeycloakUpdates(updatedRealms);
+            int status = e.getResponse() != null ? e.getResponse().getStatus() : 502;
+            String detail = extractKeycloakError(e);
+            log.error("Keycloak rejected user update for '{}'. Status: {}, Detail: {}", savedUser.getUsername(), status, detail, e);
+            if (status == 409) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Username or email already exists in Keycloak", e);
+            }
+            if (status == 400) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Keycloak rejected user update (if changing username, ensure 'Edit username' is enabled in Keycloak realm settings)"
+                                + (detail != null ? ": " + detail : ""),
+                        e);
+            }
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Failed to sync user update to Keycloak", e);
+        } catch (ResponseStatusException e) {
+            rollbackKeycloakUpdates(updatedRealms);
+            throw e;
+        } catch (Exception e) {
+            log.warn("Unexpected error syncing user '{}' to Keycloak: {}", savedUser.getUsername(), e.getMessage(), e);
+        }
+    }
+
+    private void syncUserInTargetRealm(String targetRealm,
+                                       String previousUsername,
+                                       User savedUser,
+                                       boolean emailChanged,
+                                       List<RealmUserRollback> updatedRealms) {
+        Keycloak targetClient = getKeycloakAdminClient(targetRealm);
+        if (targetClient == null) {
+            return;
+        }
+        UsersResource targetUsersResource;
+        UserRepresentation targetUser;
+        try {
+            targetUsersResource = targetClient.realm(targetRealm).users();
+            targetUser = findUserByUsername(targetUsersResource, previousUsername);
+            if (targetUser == null && !Objects.equals(previousUsername, savedUser.getUsername())) {
+                targetUser = findUserByUsername(targetUsersResource, savedUser.getUsername());
+            }
+        } catch (Exception e) {
+            log.warn("Could not query cross-realm '{}' while syncing user '{}': {}", targetRealm, savedUser.getUsername(), e.getMessage());
+            return;
+        }
+
+        if (targetUser == null || targetUser.getId() == null) {
+            return;
+        }
+
+        UserRepresentation snapshot = copyIdentityFields(targetUser);
+        applyIdentityFields(targetUser, savedUser, emailChanged);
+        try {
+            targetUsersResource.get(targetUser.getId()).update(targetUser);
+            updatedRealms.add(new RealmUserRollback(targetRealm, targetUser.getId(), snapshot));
+            log.info("Synced user '{}' updates to cross-realm '{}'", savedUser.getUsername(), targetRealm);
+        } catch (WebApplicationException e) {
+            int status = e.getResponse() != null ? e.getResponse().getStatus() : 502;
+            String detail = extractKeycloakError(e);
+            log.error("Failed to sync user '{}' to cross-realm '{}'. Status: {}, Detail: {}",
+                    savedUser.getUsername(), targetRealm, status, detail, e);
+            if (status == 409) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Username or email already exists in cross-realm '" + targetRealm + "'", e);
+            }
+            if (status == 400) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Keycloak rejected user update in cross-realm '" + targetRealm
+                                + "' (if changing username, ensure 'Edit username' is enabled in that realm)"
+                                + (detail != null ? ": " + detail : ""),
+                        e);
+            }
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Failed to sync user update to cross-realm '" + targetRealm + "'", e);
+        }
+    }
+
+    private void rollbackKeycloakUpdates(List<RealmUserRollback> updatedRealms) {
+        for (int i = updatedRealms.size() - 1; i >= 0; i--) {
+            RealmUserRollback entry = updatedRealms.get(i);
+            try {
+                Keycloak client = getKeycloakAdminClient(entry.realm());
+                if (client == null) continue;
+                UserResource resource = client.realm(entry.realm()).users().get(entry.kcUserId());
+                UserRepresentation current = resource.toRepresentation();
+                if (current != null) {
+                    current.setUsername(entry.previousState().getUsername());
+                    current.setEmail(entry.previousState().getEmail() != null ? entry.previousState().getEmail() : "");
+                    current.setFirstName(entry.previousState().getFirstName() != null ? entry.previousState().getFirstName() : "");
+                    current.setLastName(entry.previousState().getLastName() != null ? entry.previousState().getLastName() : "");
+                    current.setEmailVerified(entry.previousState().isEmailVerified());
+                    resource.update(current);
+                }
+            } catch (Exception rollbackEx) {
+                log.warn("Failed to roll back Keycloak user update in realm '{}': {}", entry.realm(), rollbackEx.getMessage());
+            }
+        }
+    }
+
+    private Set<String> discoverCrossRealms(String localRealm) {
+        Set<String> crossRealms = new LinkedHashSet<>();
+
+        // 1. Realms configured on linked applications
+        List<Application> apps = applicationRepository.findAll();
+        if (apps != null) {
+            for (Application app : apps) {
+                String appRealm = normalizeBlank(app.getRealm());
+                if (appRealm != null && !appRealm.equalsIgnoreCase(localRealm) && !"master".equalsIgnoreCase(appRealm)) {
+                    crossRealms.add(appRealm);
+                }
+            }
+        }
+
+        // 2. Realms configured as OIDC Identity Providers on the local realm (same Keycloak server)
+        try {
+            IdentityProvidersResource idpResource = keycloakAdminClient.realm(localRealm).identityProviders();
+            if (idpResource != null) {
+                List<IdentityProviderRepresentation> idps = idpResource.findAll();
+                if (idps != null) {
+                    String serverUrl = properties.getKeycloak().getCrossRealm() != null
+                            && properties.getKeycloak().getCrossRealm().getServerUrl() != null
+                            ? properties.getKeycloak().getCrossRealm().getServerUrl()
+                            : properties.getKeycloak().getAdmin().getServerUrl();
+                    for (IdentityProviderRepresentation idp : idps) {
+                        if (idp.getConfig() == null) continue;
+                        String issuer = idp.getConfig().get("issuer");
+                        if (issuer == null || issuer.isBlank()) continue;
+                        if (serverUrl != null && !serverUrl.isBlank() && !issuer.startsWith(serverUrl.replaceAll("/+$", ""))) {
+                            continue;
+                        }
+                        Matcher matcher = REALM_FROM_ISSUER_PATTERN.matcher(issuer);
+                        if (matcher.find()) {
+                            String idpRealm = matcher.group(1);
+                            if (!idpRealm.equalsIgnoreCase(localRealm) && !"master".equalsIgnoreCase(idpRealm)) {
+                                crossRealms.add(idpRealm);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not inspect local realm identity providers for cross-realm discovery: {}", e.getMessage());
+        }
+
+        return crossRealms;
+    }
+
+    private UserRepresentation findUserByUsername(UsersResource usersResource, String username) {
+        if (username == null || username.isBlank()) {
+            return null;
+        }
+        List<UserRepresentation> exactMatches = usersResource.search(username, true);
+        if (exactMatches != null) {
+            Optional<UserRepresentation> match = exactMatches.stream()
+                    .filter(u -> username.equalsIgnoreCase(u.getUsername()))
+                    .findFirst();
+            if (match.isPresent()) {
+                return match.get();
+            }
+        }
+        List<UserRepresentation> fallbackMatches = usersResource.search(username);
+        if (fallbackMatches != null) {
+            return fallbackMatches.stream()
+                    .filter(u -> username.equalsIgnoreCase(u.getUsername()))
+                    .findFirst()
+                    .orElse(null);
+        }
+        return null;
+    }
+
+    private UserRepresentation copyIdentityFields(UserRepresentation source) {
+        UserRepresentation copy = new UserRepresentation();
+        copy.setUsername(source.getUsername());
+        copy.setEmail(source.getEmail());
+        copy.setFirstName(source.getFirstName());
+        copy.setLastName(source.getLastName());
+        copy.setEmailVerified(source.isEmailVerified());
+        return copy;
+    }
+
+    private void applyIdentityFields(UserRepresentation kcUser, User savedUser, boolean emailChanged) {
+        kcUser.setUsername(savedUser.getUsername());
+        // Pass empty string instead of null so Jackson NON_NULL serialization still sends the key to clear attributes in Keycloak
+        kcUser.setEmail(savedUser.getEmail() != null ? savedUser.getEmail() : "");
+        kcUser.setFirstName(savedUser.getFirstName() != null ? savedUser.getFirstName() : "");
+        kcUser.setLastName(savedUser.getLastName() != null ? savedUser.getLastName() : "");
+        if (emailChanged) {
+            kcUser.setEmailVerified(savedUser.getEmail() != null);
+        }
+    }
+
+    private String extractKeycloakError(WebApplicationException e) {
+        try {
+            if (e.getResponse() != null && e.getResponse().hasEntity()) {
+                return e.getResponse().readEntity(String.class);
+            }
+        } catch (Exception ignored) {
+            // Ignore entity read errors
+        }
+        return null;
+    }
+
     public void delete(Long id) {
         User user = findById(id);
-        
+
         // 1. Delete from Keycloak
         if (user.getProviderUserId() != null) {
             try {
                 String realm = getRealm();
                 keycloakAdminClient.realm(realm).users().get(user.getProviderUserId()).remove();
             } catch (Exception e) {
-                // Log warning
+                log.warn("Failed to remove user '{}' from Keycloak: {}", user.getUsername(), e.getMessage());
             }
         }
 
@@ -247,10 +551,9 @@ public class UserService {
 
     public Page<org.friesoft.porturl.dto.User> findAll(Pageable pageable, String q) {
         List<User> allUsers = userRepository.findAll(pageable.getSort());
+        String needle = q != null ? q.trim().toLowerCase() : "";
         List<org.friesoft.porturl.dto.User> filteredUsers = allUsers.stream()
-                .filter(user -> q == null || q.isEmpty() || 
-                        (user.getEmail() != null && user.getEmail().toLowerCase().contains(q.toLowerCase())) ||
-                        (user.getUsername() != null && user.getUsername().toLowerCase().contains(q.toLowerCase())))
+                .filter(user -> matchesSearchQuery(user, needle))
                 .map(this::mapToDto)
                 .collect(Collectors.toList());
 
@@ -264,11 +567,38 @@ public class UserService {
         return new PageImpl<>(filteredUsers.subList(start, end), pageable, filteredUsers.size());
     }
 
+    private boolean matchesSearchQuery(User user, String needle) {
+        if (needle.isEmpty()) {
+            return true;
+        }
+        if (user.getEmail() != null && user.getEmail().toLowerCase().contains(needle)) {
+            return true;
+        }
+        if (user.getUsername() != null && user.getUsername().toLowerCase().contains(needle)) {
+            return true;
+        }
+        if (user.getFirstName() != null && user.getFirstName().toLowerCase().contains(needle)) {
+            return true;
+        }
+        if (user.getLastName() != null && user.getLastName().toLowerCase().contains(needle)) {
+            return true;
+        }
+        String fullName = ((user.getFirstName() != null ? user.getFirstName() : "") + " "
+                + (user.getLastName() != null ? user.getLastName() : "")).trim().toLowerCase();
+        return !fullName.isEmpty() && fullName.contains(needle);
+    }
+
     public org.friesoft.porturl.dto.User mapToDto(User user) {
+        return toDto(user);
+    }
+
+    public static org.friesoft.porturl.dto.User toDto(User user) {
         org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User();
         dto.setId(user.getId());
         dto.setUsername(user.getUsername());
         dto.setEmail(user.getEmail());
+        dto.setFirstName(user.getFirstName());
+        dto.setLastName(user.getLastName());
         dto.setProviderUserId(user.getProviderUserId());
         dto.setImage(user.getImage());
         dto.setImageUrl(user.getImageUrl());
@@ -311,7 +641,23 @@ public class UserService {
                             String targetRealm = (app.getRealm() != null && !app.getRealm().isBlank()) ? app.getRealm() : realm;
 
                             String targetUserId = targetUserIdsCache.computeIfAbsent(targetRealm, r -> {
-                                List<org.keycloak.representations.idm.UserRepresentation> users = getKeycloakAdminClient(r).realm(r).users().search(username);
+                                if (r.equalsIgnoreCase(realm)
+                                        && user.getProviderUserId() != null
+                                        && !user.getProviderUserId().isBlank()) {
+                                    return user.getProviderUserId();
+                                }
+                                var targetUsersResource = getKeycloakAdminClient(r).realm(r).users();
+                                List<org.keycloak.representations.idm.UserRepresentation> exactUsers = targetUsersResource.search(username, true);
+                                if (exactUsers != null) {
+                                    Optional<String> exactId = exactUsers.stream()
+                                            .filter(u -> u.getUsername().equalsIgnoreCase(username))
+                                            .map(org.keycloak.representations.idm.UserRepresentation::getId)
+                                            .findFirst();
+                                    if (exactId.isPresent()) {
+                                        return exactId.get();
+                                    }
+                                }
+                                List<org.keycloak.representations.idm.UserRepresentation> users = targetUsersResource.search(username);
                                 return users.stream()
                                         .filter(u -> u.getUsername().equalsIgnoreCase(username))
                                         .map(org.keycloak.representations.idm.UserRepresentation::getId)

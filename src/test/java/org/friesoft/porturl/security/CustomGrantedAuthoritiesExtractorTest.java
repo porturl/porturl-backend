@@ -45,6 +45,8 @@ class CustomGrantedAuthoritiesExtractorTest {
         when(jwt.getSubject()).thenReturn("sub-123");
         when(jwt.getClaimAsString("preferred_username")).thenReturn("testuser");
         when(jwt.getClaimAsString("email")).thenReturn("test@example.com");
+        when(jwt.getClaimAsString("given_name")).thenReturn("Test");
+        when(jwt.getClaimAsString("family_name")).thenReturn("User");
 
         User existingUser = new User();
         existingUser.setUsername("testuser");
@@ -80,6 +82,8 @@ class CustomGrantedAuthoritiesExtractorTest {
         when(jwt.getSubject()).thenReturn("sub-new");
         when(jwt.getClaimAsString("preferred_username")).thenReturn(null);
         when(jwt.getClaimAsString("email")).thenReturn(null);
+        when(jwt.getClaimAsString("given_name")).thenReturn("Grace");
+        when(jwt.getClaimAsString("family_name")).thenReturn("Hopper");
 
         when(userRepository.findByProviderUserId("sub-new")).thenReturn(Optional.empty());
         when(userRepository.findByUsername("sub-new")).thenReturn(Optional.empty());
@@ -89,6 +93,9 @@ class CustomGrantedAuthoritiesExtractorTest {
 
         extractor.extractAuthorities(jwt);
 
-        verify(userRepository, times(1)).save(any(User.class));
+        verify(userRepository, times(1)).save(argThat(u ->
+                "sub-new".equals(u.getProviderUserId())
+                        && "Grace".equals(u.getFirstName())
+                        && "Hopper".equals(u.getLastName())));
     }
 }

@@ -232,7 +232,7 @@ public JwtDecoder jwtDecoder() {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(portUrlProperties.getCors().getAllowedOrigins());
-        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
+        configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Range"));
         configuration.setExposedHeaders(List.of("Content-Range"));
         configuration.setAllowCredentials(true);

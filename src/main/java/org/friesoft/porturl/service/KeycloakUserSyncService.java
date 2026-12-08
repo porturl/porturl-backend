@@ -42,22 +42,33 @@ public class KeycloakUserSyncService {
             
             for (UserRepresentation kcUser : kcUsers) {
                 kcUserIds.add(kcUser.getId());
+                String kcEmail = UserService.normalizeBlank(kcUser.getEmail());
+                String kcFirstName = UserService.normalizeBlank(kcUser.getFirstName());
+                String kcLastName = UserService.normalizeBlank(kcUser.getLastName());
                 userRepository.findByProviderUserId(kcUser.getId())
                     .or(() -> userRepository.findByUsername(kcUser.getUsername()))
                     .ifPresentOrElse(
                         user -> {
-                            // Update existing user if needed
+                            // Update existing user if needed (profile picture stays strictly local to PortUrl)
                             boolean changed = false;
                             if (user.getProviderUserId() == null) {
                                 user.setProviderUserId(kcUser.getId());
                                 changed = true;
                             }
-                            if (!kcUser.getUsername().equals(user.getUsername())) {
+                            if (kcUser.getUsername() != null && !kcUser.getUsername().equals(user.getUsername())) {
                                 user.setUsername(kcUser.getUsername());
                                 changed = true;
                             }
-                            if (kcUser.getEmail() != null && !kcUser.getEmail().equals(user.getEmail())) {
-                                user.setEmail(kcUser.getEmail());
+                            if (!java.util.Objects.equals(kcEmail, user.getEmail())) {
+                                user.setEmail(kcEmail);
+                                changed = true;
+                            }
+                            if (!java.util.Objects.equals(kcFirstName, user.getFirstName())) {
+                                user.setFirstName(kcFirstName);
+                                changed = true;
+                            }
+                            if (!java.util.Objects.equals(kcLastName, user.getLastName())) {
+                                user.setLastName(kcLastName);
                                 changed = true;
                             }
                             if (changed) {
@@ -70,7 +81,9 @@ public class KeycloakUserSyncService {
                             User newUser = new User();
                             newUser.setProviderUserId(kcUser.getId());
                             newUser.setUsername(kcUser.getUsername());
-                            newUser.setEmail(kcUser.getEmail());
+                            newUser.setEmail(kcEmail);
+                            newUser.setFirstName(kcFirstName);
+                            newUser.setLastName(kcLastName);
                             userRepository.save(newUser);
                         }
                     );

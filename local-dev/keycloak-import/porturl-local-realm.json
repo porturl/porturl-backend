@@ -1,6 +1,7 @@
 {
   "realm": "porturl-local",
   "enabled": true,
+  "editUsernameAllowed": true,
   "ssoSessionIdleTimeout": 15552000,
   "ssoSessionMaxLifespan": 15552000,
   "offlineSessionIdleTimeout": 15552000,

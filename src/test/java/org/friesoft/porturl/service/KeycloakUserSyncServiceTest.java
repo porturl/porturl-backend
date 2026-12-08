@@ -110,6 +110,8 @@ public class KeycloakUserSyncServiceTest {
         kcUser.setId("kc-id-1");
         kcUser.setUsername("user1_updated");
         kcUser.setEmail("updated@test.com");
+        kcUser.setFirstName("Jane");
+        kcUser.setLastName("Doe");
 
         when(keycloakAdminClient.realm("test-realm")).thenReturn(realmResource);
         when(realmResource.users()).thenReturn(usersResource);
@@ -119,6 +121,7 @@ public class KeycloakUserSyncServiceTest {
         existingUser.setProviderUserId("kc-id-1");
         existingUser.setUsername("user1");
         existingUser.setEmail("old@test.com");
+        existingUser.setImage("porturl-avatar.png");
 
         when(userRepository.findByProviderUserId("kc-id-1")).thenReturn(Optional.of(existingUser));
         when(userRepository.findAll()).thenReturn(List.of(existingUser));
@@ -128,7 +131,10 @@ public class KeycloakUserSyncServiceTest {
         verify(userRepository).save(argThat(user -> 
             "kc-id-1".equals(user.getProviderUserId()) && 
             "user1_updated".equals(user.getUsername()) && 
-            "updated@test.com".equals(user.getEmail())
+            "updated@test.com".equals(user.getEmail()) &&
+            "Jane".equals(user.getFirstName()) &&
+            "Doe".equals(user.getLastName()) &&
+            "porturl-avatar.png".equals(user.getImage())
         ));
     }
 

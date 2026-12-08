@@ -1,6 +1,7 @@
 {
   "realm": "demo",
   "enabled": true,
+  "editUsernameAllowed": true,
   "ssoSessionIdleTimeout": 1800,
   "ssoSessionMaxLifespan": 1800,
   "users": [

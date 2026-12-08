@@ -156,14 +156,6 @@ public class UserController extends BaseController implements UserApi {
     }
 
     private org.friesoft.porturl.dto.User mapToDto(User user) {
-        System.out.println("Mapping user: " + user.getId() + ", username: " + user.getUsername());
-        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User();
-        dto.setId(user.getId());
-        dto.setUsername(user.getUsername());
-        dto.setEmail(user.getEmail());
-        dto.setProviderUserId(user.getProviderUserId());
-        dto.setImage(user.getImage());
-        dto.setImageUrl(user.getImageUrl());
-        return dto;
+        return UserService.toDto(user);
     }
 }
