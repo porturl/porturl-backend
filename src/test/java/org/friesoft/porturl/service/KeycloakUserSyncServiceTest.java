@@ -161,6 +161,32 @@ public class KeycloakUserSyncServiceTest {
     }
 
     @Test
+    void syncUsers_removesLocalUserWhenKeycloakReturns404() {
+        setupSqlStorage();
+        setupKeycloakProperties();
+
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(realmResource);
+        when(realmResource.users()).thenReturn(usersResource);
+        when(usersResource.list()).thenReturn(Collections.emptyList());
+
+        User localUser = new User();
+        localUser.setProviderUserId("kc-id-deleted");
+        localUser.setUsername("deleted-user");
+
+        when(userRepository.findAll()).thenReturn(List.of(localUser));
+        when(usersResource.get("kc-id-deleted")).thenReturn(userResource);
+        when(userResource.roles()).thenReturn(roleMappingResource);
+
+        org.keycloak.admin.client.resource.RoleScopeResource roleScopeResource = mock(org.keycloak.admin.client.resource.RoleScopeResource.class);
+        when(roleMappingResource.realmLevel()).thenReturn(roleScopeResource);
+        when(roleScopeResource.listEffective()).thenThrow(new jakarta.ws.rs.NotFoundException("HTTP 404 Not Found"));
+
+        service.syncUsers();
+
+        verify(userRepository).delete(localUser);
+    }
+
+    @Test
     void syncUsers_handlesExceptionsGracefully() {
         setupSqlStorage();
         setupKeycloakProperties();

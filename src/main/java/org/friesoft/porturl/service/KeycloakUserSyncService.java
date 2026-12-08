@@ -81,9 +81,14 @@ public class KeycloakUserSyncService {
             for (User localUser : allLocalUsers) {
                 if (localUser.getProviderUserId() != null && !kcUserIds.contains(localUser.getProviderUserId())) {
                     // Safety check: Don't delete admins even if not in the current KC user list (might be from another realm or temporary issue)
-                    boolean isAdmin = keycloakAdminClient.realm(realm).users().get(localUser.getProviderUserId()).roles().realmLevel().listEffective().stream()
-                        .anyMatch(r -> r.getName().equalsIgnoreCase("admin") || r.getName().equalsIgnoreCase("role_admin"));
-                    
+                    boolean isAdmin = false;
+                    try {
+                        isAdmin = keycloakAdminClient.realm(realm).users().get(localUser.getProviderUserId()).roles().realmLevel().listEffective().stream()
+                            .anyMatch(r -> r.getName().equalsIgnoreCase("admin") || r.getName().equalsIgnoreCase("role_admin"));
+                    } catch (jakarta.ws.rs.NotFoundException e) {
+                        log.debug("User {} not found in Keycloak (404), proceeding with local removal.", localUser.getUsername());
+                    }
+
                     if (!isAdmin) {
                         log.info("Removing local user no longer in Keycloak: {}", localUser.getUsername());
                         userRepository.delete(localUser);
