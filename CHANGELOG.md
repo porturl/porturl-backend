@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/porturl/porturl-backend/compare/v0.12.1...v0.12.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **prod:** update dependency org.graalvm.buildtools.native to v1.1.21 ([#268](https://github.com/porturl/porturl-backend/issues/268)) ([580589b](https://github.com/porturl/porturl-backend/commit/580589bfab06e7f8c25a64d31104da9e1753163b))
+
 ## [0.12.1](https://github.com/porturl/porturl-backend/compare/v0.12.0...v0.12.1) (2026-12-09)
 
 
