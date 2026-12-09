@@ -3,7 +3,7 @@
 springBoot = "4.2.0"
 springCloud = "2026.0.0"
 springDependencyManagement = "1.1.7"
-graalvmBuildtools = "1.1.20"
+graalvmBuildtools = "1.1.21"
 versionsPlugin = "0.67.0"
 sonarqube = "7.6.0.18749"
 openapi-generator = "7.28.0"
