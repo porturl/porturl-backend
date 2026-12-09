@@ -5,14 +5,17 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import lombok.extern.slf4j.Slf4j;
 import org.friesoft.porturl.config.PorturlProperties;
 import org.friesoft.porturl.dto.ApplicationExport;
+import org.friesoft.porturl.dto.BrandingExport;
 import org.friesoft.porturl.dto.CategoryExport;
 import org.friesoft.porturl.dto.ExportData;
 import org.friesoft.porturl.entities.Application;
 import org.friesoft.porturl.entities.ApplicationCategoryLink;
+import org.friesoft.porturl.entities.BrandingSettings;
 import org.friesoft.porturl.entities.Category;
 import org.friesoft.porturl.entities.User;
 import org.friesoft.porturl.repositories.ApplicationCategoryLinkRepository;
 import org.friesoft.porturl.repositories.ApplicationRepository;
+import org.friesoft.porturl.repositories.BrandingSettingsRepository;
 import org.friesoft.porturl.repositories.CategoryRepository;
 import org.friesoft.porturl.repositories.UserRepository;
 import org.keycloak.representations.idm.RealmRepresentation;
@@ -23,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -36,6 +40,7 @@ public class AdminService {
     private final CategoryRepository categoryRepository;
     private final ApplicationCategoryLinkRepository linkRepository;
     private final UserRepository userRepository;
+    private final BrandingSettingsRepository brandingSettingsRepository;
     private final ApplicationService applicationService;
     private final UserService userService;
     private final FileStorageService fileStorageService;
@@ -48,6 +53,7 @@ public class AdminService {
                         CategoryRepository categoryRepository,
                         ApplicationCategoryLinkRepository linkRepository,
                         UserRepository userRepository,
+                        BrandingSettingsRepository brandingSettingsRepository,
                         ApplicationService applicationService,
                         UserService userService,
                         FileStorageService fileStorageService,
@@ -56,6 +62,7 @@ public class AdminService {
         this.categoryRepository = categoryRepository;
         this.linkRepository = linkRepository;
         this.userRepository = userRepository;
+        this.brandingSettingsRepository = brandingSettingsRepository;
         this.applicationService = applicationService;
         this.userService = userService;
         this.fileStorageService = fileStorageService;
@@ -92,6 +99,9 @@ public class AdminService {
     @Transactional(readOnly = true)
     public ExportData exportData() {
         ExportData exportData = new ExportData();
+        brandingSettingsRepository.findById(BrandingSettings.SINGLETON_ID)
+                .map(this::mapBrandingToExport)
+                .ifPresent(exportData::setBranding);
         // Only export global categories (personal user categories stay in SQL)
         List<Category> globalCategories = categoryRepository.findByOwnerIsNullOrderBySortOrderAscIdAsc();
         exportData.setCategories(globalCategories.stream()
@@ -428,6 +438,10 @@ public class AdminService {
                 }
             });
 
+            if (data.getBranding() != null) {
+                syncBranding(data.getBranding());
+            }
+
             try {
                 this.lastSyncedHash = Integer.toHexString(yamlMapper.writeValueAsString(data).hashCode());
             } catch (Exception e) {
@@ -436,6 +450,71 @@ public class AdminService {
         } finally {
             this.isSyncing = false;
         }
+    }
+
+    private BrandingExport mapBrandingToExport(BrandingSettings settings) {
+        BrandingExport export = new BrandingExport();
+        export.setName(settings.getAppName());
+        String logo = settings.getLogo();
+        if (logo == null || logo.isBlank()) {
+            export.setLogo("");
+        } else if (!BrandingService.isLocalFilename(logo)) {
+            export.setLogo(logo);
+        } else {
+            try {
+                Path path = fileStorageService.load(logo);
+                if (Files.exists(path)) {
+                    byte[] bytes = Files.readAllBytes(path);
+                    export.setLogo(Base64.getEncoder().encodeToString(bytes));
+                }
+            } catch (IOException e) {
+                log.warn("Failed to read branding logo {} for export", logo, e);
+            }
+        }
+        export.setColorSource(settings.getColorSource());
+        export.setPredefinedPalette(settings.getPredefinedPalette());
+        export.setCustomColor(settings.getCustomColor());
+        export.setAllowUserColorOverride(settings.getAllowUserColorOverride());
+        return export;
+    }
+
+    private void syncBranding(BrandingExport brandingExport) {
+        BrandingSettings settings = brandingSettingsRepository.findById(BrandingSettings.SINGLETON_ID)
+                .orElseGet(() -> new BrandingSettings(BrandingSettings.SINGLETON_ID, null, null, null, null, null, null));
+
+        String name = brandingExport.getName();
+        settings.setAppName(name != null && !name.isBlank() ? name.trim() : null);
+
+        String logo = brandingExport.getLogo();
+        if (logo == null || logo.isBlank()) {
+            settings.setLogo("");
+        } else if (!BrandingService.isLocalFilename(logo)) {
+            settings.setLogo(logo.trim());
+        } else {
+            String storedFilename = saveBase64Image(logo);
+            if (storedFilename != null) {
+                settings.setLogo(storedFilename);
+            }
+        }
+
+        String normalizedColorSource = BrandingService.normalizeColorSource(brandingExport.getColorSource());
+        settings.setColorSource(normalizedColorSource != null ? normalizedColorSource : "");
+        if ("predefined".equals(normalizedColorSource)) {
+            settings.setPredefinedPalette(BrandingService.normalizePalette(brandingExport.getPredefinedPalette()));
+            settings.setCustomColor(null);
+        } else if ("custom".equals(normalizedColorSource)) {
+            settings.setPredefinedPalette(null);
+            settings.setCustomColor(BrandingService.normalizeHexColor(brandingExport.getCustomColor()));
+        } else {
+            settings.setPredefinedPalette(null);
+            settings.setCustomColor(null);
+        }
+        settings.setAllowUserColorOverride(
+                brandingExport.getAllowUserColorOverride() != null
+                        ? brandingExport.getAllowUserColorOverride()
+                        : Boolean.TRUE
+        );
+        brandingSettingsRepository.save(settings);
     }
 
     private void updateIconIfChanged(Application app, String iconBase64) {
@@ -459,10 +538,32 @@ public class AdminService {
         if (base64 == null || base64.isBlank()) return null;
         try {
             byte[] bytes = Base64.getDecoder().decode(base64);
-            String filename = UUID.randomUUID().toString() + ".png";
+            String extension = detectImageExtension(bytes);
+            String filename = UUID.randomUUID().toString() + "." + extension;
             return fileStorageService.storeBytes(bytes, filename);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private String detectImageExtension(byte[] bytes) {
+        if (bytes.length >= 4 && bytes[0] == (byte) 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) {
+            return "png";
+        }
+        if (bytes.length >= 3 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xD8 && bytes[2] == (byte) 0xFF) {
+            return "jpg";
+        }
+        if (bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
+            return "webp";
+        }
+        if (bytes.length >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0x01 && bytes[3] == 0x00) {
+            return "ico";
+        }
+        String prefix = new String(bytes, 0, Math.min(bytes.length, 256), StandardCharsets.UTF_8).trim().toLowerCase(Locale.ROOT);
+        if (prefix.startsWith("<svg") || (prefix.startsWith("<?xml") && prefix.contains("<svg"))) {
+            return "svg";
+        }
+        return "png";
     }
 }

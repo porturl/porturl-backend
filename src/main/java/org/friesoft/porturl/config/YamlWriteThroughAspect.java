@@ -26,7 +26,9 @@ public class YamlWriteThroughAspect {
               "execution(* org.friesoft.porturl.repositories.CategoryRepository.save*(..)) || " +
               "execution(* org.friesoft.porturl.repositories.CategoryRepository.delete*(..)) || " +
               "execution(* org.friesoft.porturl.repositories.ApplicationCategoryLinkRepository.save*(..)) || " +
-              "execution(* org.friesoft.porturl.repositories.ApplicationCategoryLinkRepository.delete*(..))")
+              "execution(* org.friesoft.porturl.repositories.ApplicationCategoryLinkRepository.delete*(..)) || " +
+              "execution(* org.friesoft.porturl.repositories.BrandingSettingsRepository.save*(..)) || " +
+              "execution(* org.friesoft.porturl.repositories.BrandingSettingsRepository.delete*(..))")
     public void repositoryMutations() {}
 
     @AfterReturning("repositoryMutations()")

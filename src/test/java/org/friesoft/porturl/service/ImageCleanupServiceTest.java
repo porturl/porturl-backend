@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 import static org.mockito.Mockito.*;
@@ -39,12 +40,16 @@ class ImageCleanupServiceTest {
     @Mock
     private PorturlProperties.CleanupProperties cleanupProperties;
 
+    @Mock
+    private BrandingService brandingService;
+
     @InjectMocks
     private ImageCleanupService imageCleanupService;
 
     @BeforeEach
     void setUp() {
         lenient().when(properties.getCleanup()).thenReturn(cleanupProperties);
+        lenient().when(brandingService.getActiveStoredLogoFilename()).thenReturn(Optional.empty());
     }
 
     @Test
@@ -80,13 +85,15 @@ class ImageCleanupServiceTest {
         User user2 = new User(); // image is null
 
         when(userRepository.findAll()).thenReturn(Arrays.asList(user1, user2));
+        when(brandingService.getActiveStoredLogoFilename()).thenReturn(Optional.of("brand-logo.svg"));
 
         // Mock files on disk
         Path activeAppFile = Paths.get("data/app-icon.png");
         Path activeUserFile = Paths.get("data/user-image.png");
+        Path activeBrandFile = Paths.get("data/brand-logo.svg");
         Path orphanedFile = Paths.get("data/orphaned.png");
 
-        when(fileStorageService.listAllFiles()).thenReturn(Stream.of(activeAppFile, activeUserFile, orphanedFile));
+        when(fileStorageService.listAllFiles()).thenReturn(Stream.of(activeAppFile, activeUserFile, activeBrandFile, orphanedFile));
 
         // Execute
         imageCleanupService.cleanupOrphanedImages();
@@ -95,6 +102,7 @@ class ImageCleanupServiceTest {
         verify(fileStorageService).delete("orphaned.png");
         verify(fileStorageService, never()).delete("app-icon.png");
         verify(fileStorageService, never()).delete("user-image.png");
+        verify(fileStorageService, never()).delete("brand-logo.svg");
     }
 
     @Test

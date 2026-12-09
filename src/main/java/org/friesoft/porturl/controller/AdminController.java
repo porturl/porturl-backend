@@ -1,8 +1,11 @@
 package org.friesoft.porturl.controller;
 
 import org.friesoft.porturl.api.AdminApi;
+import org.friesoft.porturl.dto.Branding;
+import org.friesoft.porturl.dto.BrandingUpdateRequest;
 import org.friesoft.porturl.dto.ExportData;
 import org.friesoft.porturl.service.AdminService;
+import org.friesoft.porturl.service.BrandingService;
 import org.friesoft.porturl.service.UserLayoutService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -15,10 +18,26 @@ public class AdminController implements AdminApi {
 
     private final AdminService adminService;
     private final UserLayoutService userLayoutService;
+    private final BrandingService brandingService;
 
-    public AdminController(AdminService adminService, UserLayoutService userLayoutService) {
+    public AdminController(AdminService adminService,
+                           UserLayoutService userLayoutService,
+                           BrandingService brandingService) {
         this.adminService = adminService;
         this.userLayoutService = userLayoutService;
+        this.brandingService = brandingService;
+    }
+
+    @Override
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    public ResponseEntity<Branding> updateBranding(BrandingUpdateRequest brandingUpdateRequest) {
+        return ResponseEntity.ok(brandingService.updateBranding(brandingUpdateRequest));
+    }
+
+    @Override
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    public ResponseEntity<Branding> resetBranding() {
+        return ResponseEntity.ok(brandingService.resetBranding());
     }
 
     @Override

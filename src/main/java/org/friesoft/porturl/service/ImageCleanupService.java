@@ -26,15 +26,18 @@ public class ImageCleanupService {
     private final UserRepository userRepository;
     private final FileStorageService fileStorageService;
     private final PorturlProperties properties;
+    private final BrandingService brandingService;
 
     public ImageCleanupService(ApplicationRepository applicationRepository,
                                UserRepository userRepository,
                                FileStorageService fileStorageService,
-                               PorturlProperties properties) {
+                               PorturlProperties properties,
+                               BrandingService brandingService) {
         this.applicationRepository = applicationRepository;
         this.userRepository = userRepository;
         this.fileStorageService = fileStorageService;
         this.properties = properties;
+        this.brandingService = brandingService;
     }
 
     /**
@@ -62,6 +65,8 @@ public class ImageCleanupService {
         users.forEach(user -> {
             if (user.getImage() != null) activeImageFiles.add(user.getImage());
         });
+
+        brandingService.getActiveStoredLogoFilename().ifPresent(activeImageFiles::add);
 
         logger.debug("Found {} active image references in the database.", activeImageFiles.size());
 

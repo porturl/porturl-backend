@@ -209,6 +209,7 @@ public JwtDecoder jwtDecoder() {
                     .requestMatchers("/v3/api-docs/**", "/v3/api-docs").permitAll()
                     .requestMatchers(HttpMethod.POST, "/otlp/**").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/images/**").permitAll()
+                    .requestMatchers(HttpMethod.GET, "/api/branding").permitAll()
                     .requestMatchers("/auth/bridge").permitAll()
                     .requestMatchers("/api/auth/ticket").authenticated()
                     .requestMatchers("/api/admin/**").hasAuthority("ROLE_ADMIN")

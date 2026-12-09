@@ -20,6 +20,13 @@ porturl:
     enabled: false
     # A cron expression for when the task should run. Default is 3 AM daily.
     cron: "0 0 3 * * ?"
+  branding:
+    name: ${PORTURL_BRANDING_NAME:}
+    logo: ${PORTURL_BRANDING_LOGO:}
+    color-source: ${PORTURL_BRANDING_COLOR_SOURCE:}
+    predefined-palette: ${PORTURL_BRANDING_PREDEFINED_PALETTE:}
+    custom-color: ${PORTURL_BRANDING_CUSTOM_COLOR:}
+    allow-user-color-override: ${PORTURL_BRANDING_ALLOW_USER_COLOR_OVERRIDE:true}
   keycloak:
     realm: ${PORTURL_KEYCLOAK_REALM:}
     admin:

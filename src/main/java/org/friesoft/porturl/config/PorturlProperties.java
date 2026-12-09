@@ -16,6 +16,7 @@ public class PorturlProperties {
     private final Otel otel = new Otel();
     private Storage storage = new Storage();
     private CleanupProperties cleanup = new CleanupProperties();
+    private Branding branding = new Branding();
     
     @NestedConfigurationProperty
     private Keycloak keycloak = new Keycloak();
@@ -52,6 +53,16 @@ public class PorturlProperties {
     public static class CleanupProperties {
         private boolean enabled = true;
         private String cron = "0 0 3 * * ?"; // Defaults to 3 AM every day
+    }
+
+    @Data
+    public static class Branding {
+        private String name;
+        private String logo;
+        private String colorSource;
+        private String predefinedPalette;
+        private String customColor;
+        private boolean allowUserColorOverride = true;
     }
 
     @Data

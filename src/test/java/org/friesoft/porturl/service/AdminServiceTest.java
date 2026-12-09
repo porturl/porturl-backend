@@ -8,6 +8,7 @@ import org.friesoft.porturl.entities.Category;
 import org.friesoft.porturl.entities.User;
 import org.friesoft.porturl.repositories.ApplicationCategoryLinkRepository;
 import org.friesoft.porturl.repositories.ApplicationRepository;
+import org.friesoft.porturl.repositories.BrandingSettingsRepository;
 import org.friesoft.porturl.repositories.CategoryRepository;
 import org.friesoft.porturl.repositories.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,6 +43,8 @@ class AdminServiceTest {
     @Mock
     private UserRepository userRepository;
     @Mock
+    private BrandingSettingsRepository brandingSettingsRepository;
+    @Mock
     private ApplicationService applicationService;
     @Mock
     private UserService userService;
@@ -54,11 +57,13 @@ class AdminServiceTest {
 
     @BeforeEach
     void setUp() {
+        lenient().when(brandingSettingsRepository.findById(any())).thenReturn(Optional.empty());
         adminService = new AdminService(
                 applicationRepository,
                 categoryRepository,
                 linkRepository,
                 userRepository,
+                brandingSettingsRepository,
                 applicationService,
                 userService,
                 fileStorageService,
