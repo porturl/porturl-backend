@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.1](https://github.com/porturl/porturl-backend/compare/v0.12.0...v0.12.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **prod:** update gcr.io/distroless/base-debian13:nonroot docker digest to 90ec1ff ([#264](https://github.com/porturl/porturl-backend/issues/264)) ([699a7bc](https://github.com/porturl/porturl-backend/commit/699a7bc2d4bf3d39e3c6dd56eaa5ba0f38657996))
+* **prod:** update gcr.io/distroless/java25-debian13:nonroot docker digest to 1824306 ([#265](https://github.com/porturl/porturl-backend/issues/265)) ([c91d653](https://github.com/porturl/porturl-backend/commit/c91d653c9b19839c57b967aada9b307ac78edf9f))
+
 ## [0.12.0](https://github.com/porturl/porturl-backend/compare/v0.11.0...v0.12.0) (2026-12-08)
 
 
