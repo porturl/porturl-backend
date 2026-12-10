@@ -27,6 +27,7 @@ import org.springframework.lang.Nullable;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -115,6 +116,7 @@ public class RestoreCredentialService {
 
     public RestoreCredentialOptionsResponse createRegistrationOptions(String requestHost) {
         ensureEnabled();
+        ensureKeycloakAuthenticated();
         User user = userService.getOrProvisionCurrentUser();
         List<String> authorities = extractCurrentAuthorities();
 
@@ -166,6 +168,7 @@ public class RestoreCredentialService {
     @Transactional
     public RestoreCredentialRegistrationResponse verifyRegistration(String registrationResponseJson) {
         ensureEnabled();
+        ensureKeycloakAuthenticated();
         User user = userService.getOrProvisionCurrentUser();
 
         String challenge = extractChallenge(registrationResponseJson);
@@ -432,13 +435,18 @@ public class RestoreCredentialService {
             if (allMappings == null && effectiveRealmRoles == null) {
                 return fallback;
             }
-            Set<String> resolved = new LinkedHashSet<>();
-            addNormalizedRealmRoles(resolved, effectiveRealmRoles);
+            Set<String> activeInKeycloak = new LinkedHashSet<>();
+            addNormalizedRealmRoles(activeInKeycloak, effectiveRealmRoles);
             if (allMappings != null) {
-                addNormalizedRealmRoles(resolved, allMappings.getRealmMappings());
-                addClientRoles(resolved, allMappings.getClientMappings());
+                addNormalizedRealmRoles(activeInKeycloak, allMappings.getRealmMappings());
+                addClientRoles(activeInKeycloak, allMappings.getClientMappings());
             }
-            return List.copyOf(resolved);
+            // Intersect with the Keycloak-emitted JWT snapshot so revoked roles are stripped
+            // immediately while out-of-scope Keycloak roles omitted by client mappers are never added.
+            return fallback.stream()
+                    .filter(activeInKeycloak::contains)
+                    .distinct()
+                    .toList();
         } catch (Exception e) {
             log.warn("Could not refresh authorities for user {} from Keycloak; falling back to stored snapshot",
                     user.getUsername(), e);
@@ -748,6 +756,18 @@ public class RestoreCredentialService {
     private void ensureEnabled() {
         if (!properties.getAuth().getRestoreCredentials().isEnabled()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Restore credentials are disabled");
+        }
+    }
+
+    private void ensureKeycloakAuthenticated() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication instanceof JwtAuthenticationToken jwtAuth
+                && RestoreSessionJwtService.RESTORE_SESSION_ISSUER.equals(
+                        jwtAuth.getToken().getClaimAsString("iss"))) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Restored sessions cannot enroll new restore credentials; sign in with Keycloak"
+            );
         }
     }
 
