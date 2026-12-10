@@ -21,8 +21,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.keycloak.admin.client.Keycloak;
 import org.keycloak.admin.client.resource.RealmResource;
+import org.keycloak.admin.client.resource.RoleMappingResource;
+import org.keycloak.admin.client.resource.RoleScopeResource;
 import org.keycloak.admin.client.resource.UserResource;
 import org.keycloak.admin.client.resource.UsersResource;
+import org.keycloak.representations.idm.ClientMappingsRepresentation;
+import org.keycloak.representations.idm.MappingsRepresentation;
+import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -50,6 +55,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -85,6 +97,7 @@ class RestoreCredentialServiceTest {
 
     private final Map<String, RestoreCredential> storedCreds = new ConcurrentHashMap<>();
     private final Map<String, RestoreSessionToken> storedTokens = new ConcurrentHashMap<>();
+    private final AtomicLong tokenIdSeq = new AtomicLong(1L);
     private final AtomicReference<RestoreSigningKey> storedSigningKey = new AtomicReference<>();
 
     private User testUser;
@@ -158,18 +171,36 @@ class RestoreCredentialServiceTest {
 
         lenient().when(sessionTokenRepository.save(any(RestoreSessionToken.class))).thenAnswer(inv -> {
             RestoreSessionToken t = inv.getArgument(0);
+            if (t.getId() == null) {
+                t.setId(tokenIdSeq.getAndIncrement());
+            }
             storedTokens.put(t.getTokenHash(), t);
             return t;
         });
         lenient().when(sessionTokenRepository.findByTokenHash(any())).thenAnswer(inv ->
                 Optional.ofNullable(storedTokens.get(inv.getArgument(0))));
+        lenient().when(sessionTokenRepository.markRevokedIfActive(any(), any())).thenAnswer(inv -> {
+            Long id = inv.getArgument(0);
+            Instant now = inv.getArgument(1);
+            synchronized (storedTokens) {
+                for (RestoreSessionToken t : storedTokens.values()) {
+                    if (id != null && id.equals(t.getId()) && !t.isRevoked() && t.getExpiresAt().isAfter(now)) {
+                        t.setRevoked(true);
+                        return 1;
+                    }
+                }
+                return 0;
+            }
+        });
         lenient().when(sessionTokenRepository.revokeByCredentialId(any())).thenAnswer(inv -> {
             String cid = inv.getArgument(0);
             int count = 0;
-            for (RestoreSessionToken t : storedTokens.values()) {
-                if (cid.equals(t.getCredentialId()) && !t.isRevoked()) {
-                    t.setRevoked(true);
-                    count++;
+            synchronized (storedTokens) {
+                for (RestoreSessionToken t : storedTokens.values()) {
+                    if (cid.equals(t.getCredentialId()) && !t.isRevoked()) {
+                        t.setRevoked(true);
+                        count++;
+                    }
                 }
             }
             return count;
@@ -478,6 +509,207 @@ class RestoreCredentialServiceTest {
                 () -> service.refreshRestoredSession(refreshToken));
         assertEquals(401, ex.getStatusCode().value());
         assertTrue(storedCreds.get(credIdB64).isRevoked());
+    }
+
+    @Test
+    void verifyAuthenticationAndRefresh_recomputesAuthoritiesFromKeycloak() throws Exception {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        "kc-alice-123",
+                        "token",
+                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("APP_LEGACY_ACCESS"))
+                )
+        );
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+
+        JsonNode regOptions = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        String regChallenge = regOptions.get("challenge").asString();
+        String rpId = regOptions.get("rp").get("id").asString();
+        String userHandle = regOptions.get("user").get("id").asString();
+
+        KeyPair keyPair = generateEcKeyPair();
+        byte[] credIdBytes = "roles-refresh-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credIdBytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        service.verifyRegistration(buildRegistrationJson(credIdBytes, regChallenge, origin, rpId, keyPair));
+
+        // Admin strips ROLE_ADMIN in Keycloak, leaving only realm role "user", "APP_GRAFANA_ACCESS", and client role "viewer"
+        RoleMappingResource roleMapping = mock(RoleMappingResource.class);
+        RoleScopeResource realmLevel = mock(RoleScopeResource.class);
+        when(userResource.roles()).thenReturn(roleMapping);
+        when(roleMapping.realmLevel()).thenReturn(realmLevel);
+
+        RoleRepresentation userRole = new RoleRepresentation();
+        userRole.setName("user");
+        RoleRepresentation appRole = new RoleRepresentation();
+        appRole.setName("APP_GRAFANA_ACCESS");
+        when(realmLevel.listEffective()).thenReturn(List.of(userRole, appRole));
+
+        RoleRepresentation clientRole = new RoleRepresentation();
+        clientRole.setName("viewer");
+        ClientMappingsRepresentation clientMappings = new ClientMappingsRepresentation();
+        clientMappings.setClient("docs-app");
+        clientMappings.setMappings(List.of(clientRole));
+        MappingsRepresentation mappings = new MappingsRepresentation();
+        mappings.setRealmMappings(List.of(userRole));
+        mappings.setClientMappings(Map.of("docs-app", clientMappings));
+        when(roleMapping.getAll()).thenReturn(mappings);
+
+        SecurityContextHolder.clearContext();
+        String authChallenge = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson())
+                .get("challenge").asString();
+        RestoredSessionResponse session = service.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, authChallenge, origin, rpId, userHandle, keyPair));
+
+        Jwt restoredJwt = sessionJwtService.getJwtDecoder().decode(session.getAccessToken());
+        List<String> restoredAuths = restoredJwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES);
+        assertFalse(restoredAuths.contains("ROLE_ADMIN"));
+        assertTrue(restoredAuths.contains("ROLE_USER"));
+        assertTrue(restoredAuths.contains("APP_GRAFANA_ACCESS"));
+        assertTrue(restoredAuths.contains("APP_docs-app_viewer"));
+
+        // Further role revocation before refresh (user now has zero roles)
+        when(realmLevel.listEffective()).thenReturn(List.of());
+        MappingsRepresentation emptyMappings = new MappingsRepresentation();
+        emptyMappings.setRealmMappings(List.of());
+        emptyMappings.setClientMappings(Map.of());
+        when(roleMapping.getAll()).thenReturn(emptyMappings);
+
+        RestoredSessionResponse refreshed = service.refreshRestoredSession(session.getRefreshToken());
+        Jwt refreshedJwt = sessionJwtService.getJwtDecoder().decode(refreshed.getAccessToken());
+        assertEquals(List.of(), refreshedJwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES));
+    }
+
+    @Test
+    void refreshRestoredSession_concurrentRequestsWithSameTokenOnlyAllowOneRotation() throws Exception {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("kc-alice-123", "token", List.of()));
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+
+        JsonNode regOptions = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        String regChallenge = regOptions.get("challenge").asString();
+        String rpId = regOptions.get("rp").get("id").asString();
+        String userHandle = regOptions.get("user").get("id").asString();
+
+        KeyPair keyPair = generateEcKeyPair();
+        byte[] credIdBytes = "concurrent-refresh-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credIdBytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        service.verifyRegistration(buildRegistrationJson(credIdBytes, regChallenge, origin, rpId, keyPair));
+
+        SecurityContextHolder.clearContext();
+        String authChallenge = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson())
+                .get("challenge").asString();
+        RestoredSessionResponse session = service.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, authChallenge, origin, rpId, userHandle, keyPair));
+        String sharedRefreshToken = session.getRefreshToken();
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger successes = new AtomicInteger();
+        AtomicInteger unauthorizedFailures = new AtomicInteger();
+
+        Runnable task = () -> {
+            ready.countDown();
+            try {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                RestoredSessionResponse res = service.refreshRestoredSession(sharedRefreshToken);
+                assertNotNull(res.getRefreshToken());
+                successes.incrementAndGet();
+            } catch (ResponseStatusException e) {
+                if (e.getStatusCode().value() == 401) {
+                    unauthorizedFailures.incrementAndGet();
+                } else {
+                    fail("Unexpected status: " + e.getStatusCode());
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                fail("Interrupted");
+            }
+        };
+
+        try {
+            Future<?> f1 = pool.submit(task);
+            Future<?> f2 = pool.submit(task);
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            f1.get(5, TimeUnit.SECONDS);
+            f2.get(5, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, successes.get(), "Exactly one concurrent refresh must succeed");
+        assertEquals(1, unauthorizedFailures.get(), "The second concurrent refresh must be rejected with 401");
+    }
+
+    @Test
+    void refreshRestoredSession_rejectsWhenAssociatedCredentialMissing() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        JsonNode regOptions = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        String regChallenge = regOptions.get("challenge").asString();
+        String rpId = regOptions.get("rp").get("id").asString();
+        String userHandle = regOptions.get("user").get("id").asString();
+
+        KeyPair keyPair = generateEcKeyPair();
+        byte[] credIdBytes = "evicted-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credIdBytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        service.verifyRegistration(buildRegistrationJson(credIdBytes, regChallenge, origin, rpId, keyPair));
+
+        String authChallenge = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson())
+                .get("challenge").asString();
+        RestoredSessionResponse session = service.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, authChallenge, origin, rpId, userHandle, keyPair));
+
+        // Simulate credential being deleted/evicted from DB
+        storedCreds.remove(credIdB64);
+
+        String refreshToken = session.getRefreshToken();
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> service.refreshRestoredSession(refreshToken));
+        assertEquals(401, ex.getStatusCode().value());
+    }
+
+    @Test
+    void revoke_anonymousWithMatchingAndMismatchedCredentialIdAndSiblingTokens() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        when(userService.findCurrentUserOptional()).thenReturn(Optional.empty());
+
+        JsonNode reg1 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        KeyPair kp = generateEcKeyPair();
+        byte[] cred1Bytes = "cred-match-1".getBytes(StandardCharsets.UTF_8);
+        String cred1B64 = WebAuthnRestoreVerifier.encodeBase64Url(cred1Bytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        service.verifyRegistration(buildRegistrationJson(cred1Bytes, reg1.get("challenge").asString(), origin, "portal.example.com", kp));
+
+        JsonNode reg2 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        byte[] cred2Bytes = "cred-other-2".getBytes(StandardCharsets.UTF_8);
+        String cred2B64 = WebAuthnRestoreVerifier.encodeBase64Url(cred2Bytes);
+        service.verifyRegistration(buildRegistrationJson(cred2Bytes, reg2.get("challenge").asString(), origin, "portal.example.com", kp));
+
+        // Issue two sibling sessions for cred1
+        String userHandle = reg1.get("user").get("id").asString();
+        String cA = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse sessionA = service.verifyAuthentication(
+                buildAuthenticationJson(cred1B64, cA, origin, "portal.example.com", userHandle, kp));
+        String cB = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse sessionB = service.verifyAuthentication(
+                buildAuthenticationJson(cred1B64, cB, origin, "portal.example.com", userHandle, kp));
+
+        // Anonymous caller passing cred1's refresh token with cred2's credentialId -> 403 Forbidden
+        ResponseStatusException forbidden = assertThrows(ResponseStatusException.class,
+                () -> service.revoke(cred2B64, sessionA.getRefreshToken()));
+        assertEquals(403, forbidden.getStatusCode().value());
+        assertFalse(storedCreds.get(cred2B64).isRevoked());
+        assertFalse(storedCreds.get(cred1B64).isRevoked());
+
+        // Anonymous caller passing matching cred1Id + sessionA's refresh token -> revokes cred1 AND sibling sessionB
+        service.revoke(cred1B64, sessionA.getRefreshToken());
+        assertTrue(storedCreds.get(cred1B64).isRevoked());
+        String siblingToken = sessionB.getRefreshToken();
+        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(siblingToken));
     }
 
     private KeyPair generateEcKeyPair() throws Exception {

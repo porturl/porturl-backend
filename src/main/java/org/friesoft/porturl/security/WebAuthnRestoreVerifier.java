@@ -46,6 +46,8 @@ public class WebAuthnRestoreVerifier {
 
     private static final int FLAG_USER_PRESENT = 0x01;
     private static final int FLAG_ATTESTED_CREDENTIAL_DATA = 0x40;
+    private static final int MAX_CREDENTIAL_ID_BYTES = 384; // 384 bytes -> 512 unpadded Base64URL chars
+    private static final int MAX_CBOR_COLLECTION_ENTRIES = 1024;
 
     private final JsonMapper jsonMapper;
 
@@ -146,7 +148,7 @@ public class WebAuthnRestoreVerifier {
 
         long signCount = readUint32(authData, 33);
         int credIdLen = ((authData[53] & 0xFF) << 8) | (authData[54] & 0xFF);
-        if (credIdLen <= 0 || 55 + credIdLen >= authData.length) {
+        if (credIdLen <= 0 || credIdLen > MAX_CREDENTIAL_ID_BYTES || 55 + credIdLen >= authData.length) {
             throw new VerificationException("Invalid credential ID length in authData");
         }
 
@@ -241,7 +243,7 @@ public class WebAuthnRestoreVerifier {
         // because silent background restoration runs without biometric/PIN UI (uv = false).
 
         long newSignCount = readUint32(authenticatorData, 33);
-        if (expectation.storedSignCount() > 0 && newSignCount > 0 && newSignCount <= expectation.storedSignCount()) {
+        if ((expectation.storedSignCount() > 0 || newSignCount > 0) && newSignCount <= expectation.storedSignCount()) {
             throw new VerificationException("Signature counter did not advance");
         }
 
@@ -517,6 +519,9 @@ public class WebAuthnRestoreVerifier {
         if (majorType == 4) {
             List<Object> list = new ArrayList<>();
             while (cur < data.length && (data[cur] & 0xFF) != 0xFF) {
+                if (list.size() >= MAX_CBOR_COLLECTION_ENTRIES) {
+                    throw new VerificationException("Indefinite CBOR array exceeds maximum length");
+                }
                 CborResult elem = decodeCborItem(data, cur, depth + 1);
                 list.add(elem.value());
                 cur = elem.nextOffset();
@@ -529,7 +534,13 @@ public class WebAuthnRestoreVerifier {
         if (majorType == 5) {
             Map<Object, Object> map = new LinkedHashMap<>();
             while (cur < data.length && (data[cur] & 0xFF) != 0xFF) {
+                if (map.size() >= MAX_CBOR_COLLECTION_ENTRIES) {
+                    throw new VerificationException("Indefinite CBOR map exceeds maximum length");
+                }
                 CborResult key = decodeCborItem(data, cur, depth + 1);
+                if (!(key.value() instanceof String) && !(key.value() instanceof Long)) {
+                    throw new VerificationException("Indefinite CBOR map key must be a text string or integer");
+                }
                 CborResult val = decodeCborItem(data, key.nextOffset(), depth + 1);
                 map.put(key.value(), val.value());
                 cur = val.nextOffset();

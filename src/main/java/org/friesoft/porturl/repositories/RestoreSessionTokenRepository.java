@@ -14,8 +14,16 @@ public interface RestoreSessionTokenRepository extends JpaRepository<RestoreSess
     Optional<RestoreSessionToken> findByTokenHash(String tokenHash);
 
     @Modifying
+    @Query("UPDATE RestoreSessionToken t SET t.revoked = true WHERE t.id = :id AND t.revoked = false AND t.expiresAt > :now")
+    int markRevokedIfActive(@Param("id") Long id, @Param("now") Instant now);
+
+    @Modifying
     @Query("UPDATE RestoreSessionToken t SET t.revoked = true WHERE t.credentialId = :credentialId AND t.revoked = false")
     int revokeByCredentialId(@Param("credentialId") String credentialId);
+
+    @Modifying
+    @Query("UPDATE RestoreSessionToken t SET t.revoked = true WHERE t.revoked = false AND t.credentialId IN (SELECT c.credentialId FROM RestoreCredential c WHERE c.expiresAt < :cutoff)")
+    int revokeTokensForExpiredCredentials(@Param("cutoff") Instant cutoff);
 
     void deleteByExpiresAtBefore(Instant cutoff);
 }

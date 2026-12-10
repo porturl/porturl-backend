@@ -119,4 +119,25 @@ class CustomGrantedAuthoritiesExtractorTest {
         List<String> names = authorities.stream().map(GrantedAuthority::getAuthority).toList();
         assertEquals(List.of("ROLE_ADMIN", "APP_GRAFANA_ACCESS"), names);
     }
+
+    @Test
+    void testExtractAuthorities_RealRestoreSessionJwtWithNonUrlIssuer() {
+        Jwt realJwt = Jwt.withTokenValue("eyJhbGciOiJFUzI1NiJ9.payload.sig")
+                .header("alg", "ES256")
+                .claim("iss", RestoreSessionJwtService.RESTORE_SESSION_ISSUER)
+                .claim("sub", "sub-real-restored")
+                .claim("preferred_username", "alice")
+                .claim("email", "alice@example.com")
+                .claim(RestoreSessionJwtService.CLAIM_AUTHORITIES, List.of("ROLE_USER", "APP_PORTURL_ACCESS", " "))
+                .build();
+
+        User existing = new User();
+        existing.setUsername("alice");
+        existing.setProviderUserId("sub-real-restored");
+        when(userRepository.findByProviderUserId("sub-real-restored")).thenReturn(Optional.of(existing));
+
+        Collection<GrantedAuthority> authorities = extractor.extractAuthorities(realJwt);
+        List<String> names = authorities.stream().map(GrantedAuthority::getAuthority).toList();
+        assertEquals(List.of("ROLE_USER", "APP_PORTURL_ACCESS"), names);
+    }
 }
