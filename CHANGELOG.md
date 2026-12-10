@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.13.0](https://github.com/porturl/porturl-backend/compare/v0.12.0...v0.13.0) (2026-12-10)
+
+
+### Features
+
+* add configurable instance branding with default color scheme ([ee24837](https://github.com/porturl/porturl-backend/commit/ee24837f6d72ccd31b61e85fc03b2306f801fb56))
+* support user profile editing, names, local avatars, and cross-realm sync ([a15ff0f](https://github.com/porturl/porturl-backend/commit/a15ff0f0d74fc5caf20ca2421add1abc790d2fc1))
+
+
+### Bug Fixes
+
+* **deps:** update dependency org.graalvm.buildtools.native to v1.1.21 ([#267](https://github.com/porturl/porturl-backend/issues/267)) ([68e9a84](https://github.com/porturl/porturl-backend/commit/68e9a8465465c2a28dc85daa465c32f10660a08d))
+* **deps:** update gcr.io/distroless/base-debian13:nonroot docker digest to 90ec1ff ([#262](https://github.com/porturl/porturl-backend/issues/262)) ([524162d](https://github.com/porturl/porturl-backend/commit/524162dd3e968c0c95b9c8f1e9ed9d2d1087e0fc))
+* **deps:** update gcr.io/distroless/java25-debian13:nonroot docker digest to 1824306 ([#263](https://github.com/porturl/porturl-backend/issues/263)) ([ea8c5ec](https://github.com/porturl/porturl-backend/commit/ea8c5ec0d8a97e4516984065f75d694e0a0362d9))
+* **deps:** update googleapis/release-please-action digest to 668c1de ([#272](https://github.com/porturl/porturl-backend/issues/272)) ([2d47d2d](https://github.com/porturl/porturl-backend/commit/2d47d2df5d701d79ffcf6afb60a742f1b48e596e))
+* **deps:** update gradle to v9.9.4 ([#273](https://github.com/porturl/porturl-backend/issues/273)) ([1f4a8cb](https://github.com/porturl/porturl-backend/commit/1f4a8cb07b3bbbeec81c158a38cf9d394c1bda17))
+* provision cross-realm users and ensure access roles on role assignment ([58aa49b](https://github.com/porturl/porturl-backend/commit/58aa49bee00f3a4181bc95fae70cc654e7861b25))
+
 ## [0.12.0](https://github.com/porturl/porturl-backend/compare/v0.11.0...v0.12.0) (2026-12-08)
 
 
