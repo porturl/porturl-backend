@@ -37,6 +37,13 @@ public class WebAuthnRestoreVerifier {
     public static final int COSE_ALG_RS256 = -257;
     public static final String ANDROID_ORIGIN_PREFIX = "android:apk-key-hash:";
 
+    private static final String FIELD_RESPONSE = "response";
+    private static final String FIELD_CLIENT_DATA_JSON = "clientDataJSON";
+    private static final String FIELD_CHALLENGE = "challenge";
+    private static final String FIELD_ORIGIN = "origin";
+    private static final String FIELD_USER_HANDLE = "userHandle";
+    private static final String FIELD_TYPE = "type";
+
     private static final int FLAG_USER_PRESENT = 0x01;
     private static final int FLAG_ATTESTED_CREDENTIAL_DATA = 0x40;
 
@@ -69,6 +76,18 @@ public class WebAuthnRestoreVerifier {
     ) {
     }
 
+    public record AuthenticationExpectation(
+            String expectedChallenge,
+            String expectedRpId,
+            String expectedOrigin,
+            String expectedUserHandle,
+            String storedPublicKeySpkiBase64Url,
+            int storedAlg,
+            long storedSignCount,
+            List<String> allowedOrigins
+    ) {
+    }
+
     public static class VerificationException extends RuntimeException {
         public VerificationException(String message) {
             super(message);
@@ -87,24 +106,24 @@ public class WebAuthnRestoreVerifier {
     ) {
         JsonNode root = parseJson(registrationResponseJson, "registrationResponseJson");
         String credentialId = requireText(root, "id");
-        JsonNode response = requireObject(root, "response");
-        String clientDataB64 = requireText(response, "clientDataJSON");
+        JsonNode response = requireObject(root, FIELD_RESPONSE);
+        String clientDataB64 = requireText(response, FIELD_CLIENT_DATA_JSON);
         String attestationObjectB64 = requireText(response, "attestationObject");
 
-        byte[] clientDataBytes = decodeBase64Url(clientDataB64, "clientDataJSON");
-        JsonNode clientData = parseJson(new String(clientDataBytes, StandardCharsets.UTF_8), "clientDataJSON");
+        byte[] clientDataBytes = decodeBase64Url(clientDataB64, FIELD_CLIENT_DATA_JSON);
+        JsonNode clientData = parseJson(new String(clientDataBytes, StandardCharsets.UTF_8), FIELD_CLIENT_DATA_JSON);
 
-        String type = requireText(clientData, "type");
+        String type = requireText(clientData, FIELD_TYPE);
         if (!"webauthn.create".equals(type)) {
             throw new VerificationException("Unexpected clientDataJSON type: " + type);
         }
 
-        String challenge = requireText(clientData, "challenge");
+        String challenge = requireText(clientData, FIELD_CHALLENGE);
         if (!constantTimeEquals(challenge, expectedChallenge)) {
             throw new VerificationException("Challenge mismatch");
         }
 
-        String origin = requireText(clientData, "origin");
+        String origin = requireText(clientData, FIELD_ORIGIN);
         validateOrigin(origin, allowedOrigins);
 
         byte[] attestationBytes = decodeBase64Url(attestationObjectB64, "attestationObject");
@@ -154,63 +173,56 @@ public class WebAuthnRestoreVerifier {
     public ParsedAssertionHeader parseAssertionHeader(String authenticationResponseJson) {
         JsonNode root = parseJson(authenticationResponseJson, "authenticationResponseJson");
         String credentialId = requireText(root, "id");
-        JsonNode response = requireObject(root, "response");
-        String clientDataB64 = requireText(response, "clientDataJSON");
-        String userHandle = response.hasNonNull("userHandle") ? response.get("userHandle").asString() : null;
+        JsonNode response = requireObject(root, FIELD_RESPONSE);
+        String clientDataB64 = requireText(response, FIELD_CLIENT_DATA_JSON);
+        String userHandle = response.hasNonNull(FIELD_USER_HANDLE) ? response.get(FIELD_USER_HANDLE).asString() : null;
 
-        byte[] clientDataBytes = decodeBase64Url(clientDataB64, "clientDataJSON");
-        JsonNode clientData = parseJson(new String(clientDataBytes, StandardCharsets.UTF_8), "clientDataJSON");
+        byte[] clientDataBytes = decodeBase64Url(clientDataB64, FIELD_CLIENT_DATA_JSON);
+        JsonNode clientData = parseJson(new String(clientDataBytes, StandardCharsets.UTF_8), FIELD_CLIENT_DATA_JSON);
 
-        String type = requireText(clientData, "type");
+        String type = requireText(clientData, FIELD_TYPE);
         if (!"webauthn.get".equals(type)) {
             throw new VerificationException("Unexpected clientDataJSON type: " + type);
         }
-        String challenge = requireText(clientData, "challenge");
-        String origin = requireText(clientData, "origin");
+        String challenge = requireText(clientData, FIELD_CHALLENGE);
+        String origin = requireText(clientData, FIELD_ORIGIN);
 
         return new ParsedAssertionHeader(credentialId, challenge, origin, userHandle);
     }
 
     public VerifiedAuthentication verifyAuthentication(
             String authenticationResponseJson,
-            String expectedChallenge,
-            String expectedRpId,
-            String expectedOrigin,
-            String expectedUserHandle,
-            String storedPublicKeySpkiBase64Url,
-            int storedAlg,
-            long storedSignCount,
-            List<String> allowedOrigins
+            AuthenticationExpectation expectation
     ) {
         JsonNode root = parseJson(authenticationResponseJson, "authenticationResponseJson");
         String credentialId = requireText(root, "id");
-        JsonNode response = requireObject(root, "response");
-        String clientDataB64 = requireText(response, "clientDataJSON");
+        JsonNode response = requireObject(root, FIELD_RESPONSE);
+        String clientDataB64 = requireText(response, FIELD_CLIENT_DATA_JSON);
         String authenticatorDataB64 = requireText(response, "authenticatorData");
         String signatureB64 = requireText(response, "signature");
-        String userHandle = response.hasNonNull("userHandle") ? response.get("userHandle").asString() : null;
+        String userHandle = response.hasNonNull(FIELD_USER_HANDLE) ? response.get(FIELD_USER_HANDLE).asString() : null;
 
-        byte[] clientDataBytes = decodeBase64Url(clientDataB64, "clientDataJSON");
-        JsonNode clientData = parseJson(new String(clientDataBytes, StandardCharsets.UTF_8), "clientDataJSON");
+        byte[] clientDataBytes = decodeBase64Url(clientDataB64, FIELD_CLIENT_DATA_JSON);
+        JsonNode clientData = parseJson(new String(clientDataBytes, StandardCharsets.UTF_8), FIELD_CLIENT_DATA_JSON);
 
-        String type = requireText(clientData, "type");
+        String type = requireText(clientData, FIELD_TYPE);
         if (!"webauthn.get".equals(type)) {
             throw new VerificationException("Unexpected clientDataJSON type: " + type);
         }
 
-        String challenge = requireText(clientData, "challenge");
-        if (!constantTimeEquals(challenge, expectedChallenge)) {
+        String challenge = requireText(clientData, FIELD_CHALLENGE);
+        if (!constantTimeEquals(challenge, expectation.expectedChallenge())) {
             throw new VerificationException("Challenge mismatch");
         }
 
-        String origin = requireText(clientData, "origin");
-        validateOrigin(origin, allowedOrigins);
-        if (!constantTimeEquals(origin, expectedOrigin)) {
+        String origin = requireText(clientData, FIELD_ORIGIN);
+        validateOrigin(origin, expectation.allowedOrigins());
+        if (!constantTimeEquals(origin, expectation.expectedOrigin())) {
             throw new VerificationException("Origin mismatch against registered credential");
         }
 
-        if (userHandle != null && !userHandle.isBlank() && expectedUserHandle != null
-                && !constantTimeEquals(userHandle, expectedUserHandle)) {
+        if (userHandle != null && !userHandle.isBlank() && expectation.expectedUserHandle() != null
+                && !constantTimeEquals(userHandle, expectation.expectedUserHandle())) {
             throw new VerificationException("User handle mismatch");
         }
 
@@ -219,7 +231,7 @@ public class WebAuthnRestoreVerifier {
             throw new VerificationException("Authenticator data too short");
         }
 
-        verifyRpIdHash(authenticatorData, expectedRpId);
+        verifyRpIdHash(authenticatorData, expectation.expectedRpId());
 
         int flags = authenticatorData[32] & 0xFF;
         if ((flags & FLAG_USER_PRESENT) == 0) {
@@ -229,7 +241,7 @@ public class WebAuthnRestoreVerifier {
         // because silent background restoration runs without biometric/PIN UI (uv = false).
 
         long newSignCount = readUint32(authenticatorData, 33);
-        if (storedSignCount > 0 && newSignCount > 0 && newSignCount <= storedSignCount) {
+        if (expectation.storedSignCount() > 0 && newSignCount > 0 && newSignCount <= expectation.storedSignCount()) {
             throw new VerificationException("Signature counter did not advance");
         }
 
@@ -240,7 +252,7 @@ public class WebAuthnRestoreVerifier {
                 .put(clientDataHash)
                 .array();
 
-        verifySignature(storedPublicKeySpkiBase64Url, storedAlg, signedPayload, signatureBytes);
+        verifySignature(expectation.storedPublicKeySpkiBase64Url(), expectation.storedAlg(), signedPayload, signatureBytes);
 
         return new VerifiedAuthentication(credentialId, newSignCount);
     }
@@ -270,21 +282,19 @@ public class WebAuthnRestoreVerifier {
     }
 
     private void verifySignature(String spkiBase64Url, int alg, byte[] signedPayload, byte[] signatureBytes) {
+        String keyAlgorithm = switch (alg) {
+            case COSE_ALG_ES256 -> "EC";
+            case COSE_ALG_RS256 -> "RSA";
+            default -> throw new VerificationException("Unsupported COSE algorithm: " + alg);
+        };
+        String sigAlgorithm = switch (alg) {
+            case COSE_ALG_ES256 -> "SHA256withECDSA";
+            case COSE_ALG_RS256 -> "SHA256withRSA";
+            default -> throw new VerificationException("Unsupported COSE algorithm: " + alg);
+        };
         try {
             byte[] spkiBytes = decodeBase64Url(spkiBase64Url, "publicKeySpki");
-            X509EncodedKeySpec keySpec = new X509EncodedKeySpec(spkiBytes);
-            String keyAlgorithm;
-            String sigAlgorithm;
-            if (alg == COSE_ALG_ES256) {
-                keyAlgorithm = "EC";
-                sigAlgorithm = "SHA256withECDSA";
-            } else if (alg == COSE_ALG_RS256) {
-                keyAlgorithm = "RSA";
-                sigAlgorithm = "SHA256withRSA";
-            } else {
-                throw new VerificationException("Unsupported COSE algorithm: " + alg);
-            }
-            PublicKey publicKey = KeyFactory.getInstance(keyAlgorithm).generatePublic(keySpec);
+            PublicKey publicKey = KeyFactory.getInstance(keyAlgorithm).generatePublic(new X509EncodedKeySpec(spkiBytes));
             Signature verifier = Signature.getInstance(sigAlgorithm);
             verifier.initVerify(publicKey);
             verifier.update(signedPayload);
@@ -431,7 +441,7 @@ public class WebAuthnRestoreVerifier {
         }
     }
 
-    private CborResult decodeCborMap(byte[] data, int offset) {
+    CborResult decodeCborMap(byte[] data, int offset) {
         CborResult result = decodeCborItem(data, offset, 0);
         if (!(result.value() instanceof Map<?, ?>)) {
             throw new VerificationException("Expected CBOR map at offset " + offset);
@@ -460,20 +470,20 @@ public class WebAuthnRestoreVerifier {
         pos = lenRead.nextOffset();
 
         return switch (majorType) {
-            case 0 -> new CborResult(arg, pos); // unsigned int
-            case 1 -> new CborResult(-1L - arg, pos); // negative int
-            case 2 -> { // byte string
+            case 0 -> new CborResult(arg, pos);
+            case 1 -> new CborResult(-1L - arg, pos);
+            case 2 -> {
                 int len = toSafeIntLength(arg, data.length - pos);
                 byte[] bytes = new byte[len];
                 System.arraycopy(data, pos, bytes, 0, len);
                 yield new CborResult(bytes, pos + len);
             }
-            case 3 -> { // UTF-8 text string
+            case 3 -> {
                 int len = toSafeIntLength(arg, data.length - pos);
                 String text = new String(data, pos, len, StandardCharsets.UTF_8);
                 yield new CborResult(text, pos + len);
             }
-            case 4 -> { // array
+            case 4 -> {
                 int count = toSafeIntLength(arg, 1024);
                 List<Object> list = new ArrayList<>(count);
                 int cur = pos;
@@ -484,9 +494,9 @@ public class WebAuthnRestoreVerifier {
                 }
                 yield new CborResult(list, cur);
             }
-            case 5 -> { // map
+            case 5 -> {
                 int count = toSafeIntLength(arg, 1024);
-                Map<Object, Object> map = new LinkedHashMap<>(count);
+                Map<Object, Object> map = LinkedHashMap.newLinkedHashMap(count);
                 int cur = pos;
                 for (int i = 0; i < count; i++) {
                     CborResult key = decodeCborItem(data, cur, depth + 1);
@@ -496,7 +506,7 @@ public class WebAuthnRestoreVerifier {
                 }
                 yield new CborResult(map, cur);
             }
-            case 6 -> decodeCborItem(data, pos, depth + 1); // semantic tag: unwrap value
+            case 6 -> decodeCborItem(data, pos, depth + 1);
             case 7 -> decodeSimpleValue(additionalInfo, pos);
             default -> throw new VerificationException("Unsupported CBOR major type: " + majorType);
         };

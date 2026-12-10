@@ -183,7 +183,7 @@ public JwtDecoder jwtDecoder() {
         try {
             String issuer = JWTParser.parse(token).getJWTClaimsSet().getIssuer();
             return RestoreSessionJwtService.RESTORE_SESSION_ISSUER.equals(issuer);
-        } catch (Exception e) {
+        } catch (Exception _) {
             return false;
         }
     }

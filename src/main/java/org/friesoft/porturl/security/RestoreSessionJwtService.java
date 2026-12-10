@@ -6,14 +6,14 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jose.jwk.Curve;
 import com.nimbusds.jose.jwk.ECKey;
-import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.proc.JWSVerificationKeySelector;
 import com.nimbusds.jose.proc.SecurityContext;
-import com.nimbusds.jwt.proc.DefaultJWTProcessor;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.nimbusds.jwt.proc.DefaultJWTProcessor;
 import lombok.extern.slf4j.Slf4j;
 import org.friesoft.porturl.config.PorturlProperties;
 import org.friesoft.porturl.entities.RestoreSigningKey;
@@ -23,7 +23,6 @@ import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
-import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
@@ -35,6 +34,7 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Mints and validates PortUrl-signed ES256 JWT access tokens for sessions restored via
@@ -52,8 +52,8 @@ public class RestoreSessionJwtService {
     private final RestoreSigningKeyRepository signingKeyRepository;
     private final PorturlProperties properties;
 
-    private volatile ECKey cachedSigningKey;
-    private volatile JwtDecoder cachedJwtDecoder;
+    private final AtomicReference<ECKey> cachedSigningKey = new AtomicReference<>();
+    private final AtomicReference<JwtDecoder> cachedJwtDecoder = new AtomicReference<>();
 
     public RestoreSessionJwtService(
             RestoreSigningKeyRepository signingKeyRepository,
@@ -108,13 +108,14 @@ public class RestoreSessionJwtService {
     }
 
     public JwtDecoder getJwtDecoder() {
-        JwtDecoder existing = cachedJwtDecoder;
+        JwtDecoder existing = cachedJwtDecoder.get();
         if (existing != null) {
             return existing;
         }
         synchronized (this) {
-            if (cachedJwtDecoder != null) {
-                return cachedJwtDecoder;
+            existing = cachedJwtDecoder.get();
+            if (existing != null) {
+                return existing;
             }
             try {
                 ECKey signingKey = getOrCreateSigningKey();
@@ -139,7 +140,7 @@ public class RestoreSessionJwtService {
                         new JwtTimestampValidator(),
                         tokenTypeValidator
                 ));
-                cachedJwtDecoder = decoder;
+                cachedJwtDecoder.set(decoder);
                 return decoder;
             } catch (Exception e) {
                 throw new IllegalStateException("Failed to initialize RestoreSessionJwtService decoder", e);
@@ -148,19 +149,21 @@ public class RestoreSessionJwtService {
     }
 
     private ECKey getOrCreateSigningKey() {
-        ECKey existing = cachedSigningKey;
+        ECKey existing = cachedSigningKey.get();
         if (existing != null) {
             return existing;
         }
         synchronized (this) {
-            if (cachedSigningKey != null) {
-                return cachedSigningKey;
+            existing = cachedSigningKey.get();
+            if (existing != null) {
+                return existing;
             }
             try {
                 RestoreSigningKey stored = signingKeyRepository.findById(RestoreSigningKey.SINGLETON_ID)
                         .orElseGet(this::generateAndPersistKey);
-                cachedSigningKey = ECKey.parse(stored.getJwkJson());
-                return cachedSigningKey;
+                ECKey parsed = ECKey.parse(stored.getJwkJson());
+                cachedSigningKey.set(parsed);
+                return parsed;
             } catch (Exception e) {
                 throw new IllegalStateException("Failed to load or create restore signing key", e);
             }
