@@ -98,4 +98,46 @@ class CustomGrantedAuthoritiesExtractorTest {
                         && "Grace".equals(u.getFirstName())
                         && "Hopper".equals(u.getLastName())));
     }
+
+    @Test
+    void testExtractAuthorities_RestoreSessionJwt() {
+        when(jwt.getSubject()).thenReturn("sub-restored");
+        when(jwt.getClaimAsString("preferred_username")).thenReturn("alice");
+        when(jwt.getClaimAsString("email")).thenReturn("alice@example.com");
+        when(jwt.getClaimAsString("given_name")).thenReturn("Alice");
+        when(jwt.getClaimAsString("family_name")).thenReturn("Smith");
+        when(jwt.getClaimAsString("iss")).thenReturn(RestoreSessionJwtService.RESTORE_SESSION_ISSUER);
+        when(jwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES))
+                .thenReturn(List.of("ROLE_ADMIN", "APP_GRAFANA_ACCESS"));
+
+        User existing = new User();
+        existing.setUsername("alice");
+        existing.setProviderUserId("sub-restored");
+        when(userRepository.findByProviderUserId("sub-restored")).thenReturn(Optional.of(existing));
+
+        Collection<GrantedAuthority> authorities = extractor.extractAuthorities(jwt);
+        List<String> names = authorities.stream().map(GrantedAuthority::getAuthority).toList();
+        assertEquals(List.of("ROLE_ADMIN", "APP_GRAFANA_ACCESS"), names);
+    }
+
+    @Test
+    void testExtractAuthorities_RealRestoreSessionJwtWithNonUrlIssuer() {
+        Jwt realJwt = Jwt.withTokenValue("eyJhbGciOiJFUzI1NiJ9.payload.sig")
+                .header("alg", "ES256")
+                .claim("iss", RestoreSessionJwtService.RESTORE_SESSION_ISSUER)
+                .claim("sub", "sub-real-restored")
+                .claim("preferred_username", "alice")
+                .claim("email", "alice@example.com")
+                .claim(RestoreSessionJwtService.CLAIM_AUTHORITIES, List.of("ROLE_USER", "APP_PORTURL_ACCESS", " "))
+                .build();
+
+        User existing = new User();
+        existing.setUsername("alice");
+        existing.setProviderUserId("sub-real-restored");
+        when(userRepository.findByProviderUserId("sub-real-restored")).thenReturn(Optional.of(existing));
+
+        Collection<GrantedAuthority> authorities = extractor.extractAuthorities(realJwt);
+        List<String> names = authorities.stream().map(GrantedAuthority::getAuthority).toList();
+        assertEquals(List.of("ROLE_USER", "APP_PORTURL_ACCESS"), names);
+    }
 }

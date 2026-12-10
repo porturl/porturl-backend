@@ -27,6 +27,16 @@ porturl:
     predefined-palette: ${PORTURL_BRANDING_PREDEFINED_PALETTE:}
     custom-color: ${PORTURL_BRANDING_CUSTOM_COLOR:}
     allow-user-color-override: ${PORTURL_BRANDING_ALLOW_USER_COLOR_OVERRIDE:true}
+  auth:
+    restore-credentials:
+      enabled: ${PORTURL_RESTORE_CREDENTIALS_ENABLED:true}
+      rp-id: ${PORTURL_RESTORE_CREDENTIALS_RP_ID:}
+      rp-name: ${PORTURL_RESTORE_CREDENTIALS_RP_NAME:PortUrl}
+      allowed-origins: ${PORTURL_RESTORE_CREDENTIALS_ALLOWED_ORIGINS:}
+      credential-ttl-days: ${PORTURL_RESTORE_CREDENTIALS_TTL_DAYS:180}
+      max-credentials-per-user: ${PORTURL_RESTORE_CREDENTIALS_MAX_PER_USER:10}
+      access-token-ttl-seconds: ${PORTURL_RESTORE_CREDENTIALS_ACCESS_TOKEN_TTL_SECONDS:900}
+      refresh-token-ttl-days: ${PORTURL_RESTORE_CREDENTIALS_REFRESH_TOKEN_TTL_DAYS:90}
   keycloak:
     realm: ${PORTURL_KEYCLOAK_REALM:}
     admin:

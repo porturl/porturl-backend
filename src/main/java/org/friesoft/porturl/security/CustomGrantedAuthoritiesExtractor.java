@@ -67,6 +67,18 @@ public class CustomGrantedAuthoritiesExtractor {
 
         List<GrantedAuthority> authorities = new java.util.ArrayList<>();
 
+        // 0. Extract PortUrl Restore-Session authorities when issued by RestoreSessionJwtService
+        if (RestoreSessionJwtService.RESTORE_SESSION_ISSUER.equals(jwt.getClaimAsString("iss"))) {
+            List<String> restoredAuthorities = jwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES);
+            if (restoredAuthorities != null) {
+                restoredAuthorities.stream()
+                        .filter(a -> a != null && !a.isBlank())
+                        .map(SimpleGrantedAuthority::new)
+                        .forEach(authorities::add);
+            }
+            return authorities;
+        }
+
         // 1. Extract Realm Roles
         Map<String, Object> realmAccess = jwt.getClaimAsMap("realm_access");
         if (realmAccess != null && realmAccess.containsKey("roles")) {
