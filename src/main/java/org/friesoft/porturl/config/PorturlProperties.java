@@ -17,6 +17,7 @@ public class PorturlProperties {
     private Storage storage = new Storage();
     private CleanupProperties cleanup = new CleanupProperties();
     private Branding branding = new Branding();
+    private Auth auth = new Auth();
     
     @NestedConfigurationProperty
     private Keycloak keycloak = new Keycloak();
@@ -102,6 +103,24 @@ public class PorturlProperties {
             private String redirectUri;
             /** Optional link lifespan in seconds. When unset, the realm's default is used. */
             private Integer lifespan;
+        }
+    }
+
+    @Data
+    public static class Auth {
+        @NestedConfigurationProperty
+        private RestoreCredentials restoreCredentials = new RestoreCredentials();
+
+        @Data
+        public static class RestoreCredentials {
+            private boolean enabled = true;
+            private String rpId;
+            private String rpName = "PortUrl";
+            private List<String> allowedOrigins = List.of();
+            private int credentialTtlDays = 180;
+            private int maxCredentialsPerUser = 10;
+            private long accessTokenTtlSeconds = 900;
+            private int refreshTokenTtlDays = 90;
         }
     }
 }
