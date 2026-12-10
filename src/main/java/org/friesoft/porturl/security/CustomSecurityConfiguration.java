@@ -42,6 +42,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import com.nimbusds.jwt.JWTParser;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.oauth2.jwt.JwtException;
 import java.security.KeyStore;
 import java.util.List;
 
@@ -52,13 +55,19 @@ public class CustomSecurityConfiguration implements WebMvcConfigurer {
 
     private final PorturlProperties portUrlProperties;
     private final CustomGrantedAuthoritiesExtractor authoritiesExtractor;
+    private final ObjectProvider<RestoreSessionJwtService> restoreSessionJwtServiceProvider;
 
     @org.springframework.beans.factory.annotation.Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}")
     private String issuerUri;
 
-    public CustomSecurityConfiguration(PorturlProperties portUrlProperties, CustomGrantedAuthoritiesExtractor authoritiesExtractor) {
+    public CustomSecurityConfiguration(
+            PorturlProperties portUrlProperties,
+            CustomGrantedAuthoritiesExtractor authoritiesExtractor,
+            ObjectProvider<RestoreSessionJwtService> restoreSessionJwtServiceProvider
+    ) {
         this.portUrlProperties = portUrlProperties;
         this.authoritiesExtractor = authoritiesExtractor;
+        this.restoreSessionJwtServiceProvider = restoreSessionJwtServiceProvider;
     }
 
     public static class YamlHttpMessageConverter extends AbstractHttpMessageConverter<Object> {
@@ -158,8 +167,25 @@ public JwtDecoder jwtDecoder() {
             OAuth2TokenValidator<Jwt> validator = new DelegatingOAuth2TokenValidator<>(new JwtTimestampValidator());
             jwtDecoder.setJwtValidator(validator);
         }
-        
-        return jwtDecoder;
+
+        return token -> {
+            if (portUrlProperties.getAuth().getRestoreCredentials().isEnabled()) {
+                RestoreSessionJwtService restoreJwtService = restoreSessionJwtServiceProvider.getIfAvailable();
+                if (restoreJwtService != null && isRestoreSessionToken(token)) {
+                    return restoreJwtService.getJwtDecoder().decode(token);
+                }
+            }
+            return jwtDecoder.decode(token);
+        };
+    }
+
+    private boolean isRestoreSessionToken(String token) {
+        try {
+            String issuer = JWTParser.parse(token).getJWTClaimsSet().getIssuer();
+            return RestoreSessionJwtService.RESTORE_SESSION_ISSUER.equals(issuer);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void configureSsl(HttpsURLConnection connection) {
@@ -211,6 +237,12 @@ public JwtDecoder jwtDecoder() {
                     .requestMatchers(HttpMethod.GET, "/api/images/**").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/branding").permitAll()
                     .requestMatchers("/auth/bridge").permitAll()
+                    .requestMatchers(HttpMethod.POST,
+                            "/api/auth/restore-credential/authentication/options",
+                            "/api/auth/restore-credential/authentication/verify",
+                            "/api/auth/restore-credential/refresh",
+                            "/api/auth/restore-credential/revoke"
+                    ).permitAll()
                     .requestMatchers("/api/auth/ticket").authenticated()
                     .requestMatchers("/api/admin/**").hasAuthority("ROLE_ADMIN")
                         .anyRequest().authenticated())

@@ -15,10 +15,15 @@ public class CacheConfig {
 
     @Bean
     public CacheManager cacheManager() {
-        CaffeineCacheManager cacheManager = new CaffeineCacheManager("authTickets");
-        cacheManager.setCaffeine(Caffeine.newBuilder()
+        CaffeineCacheManager cacheManager = new CaffeineCacheManager();
+        cacheManager.registerCustomCache("authTickets", Caffeine.newBuilder()
                 .expireAfterWrite(60, TimeUnit.SECONDS)
-                .maximumSize(1000));
+                .maximumSize(1000)
+                .build());
+        cacheManager.registerCustomCache("restoreChallenges", Caffeine.newBuilder()
+                .expireAfterWrite(5, TimeUnit.MINUTES)
+                .maximumSize(5000)
+                .build());
         return cacheManager;
     }
 }
