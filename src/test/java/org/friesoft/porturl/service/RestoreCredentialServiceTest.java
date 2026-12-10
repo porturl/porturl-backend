@@ -36,6 +36,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -56,6 +57,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -512,12 +514,17 @@ class RestoreCredentialServiceTest {
     }
 
     @Test
-    void verifyAuthenticationAndRefresh_recomputesAuthoritiesFromKeycloak() throws Exception {
+    void verifyAuthenticationAndRefresh_recomputesAuthoritiesFromKeycloakWithoutScopeExpansion() throws Exception {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(
                         "kc-alice-123",
                         "token",
-                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"), new SimpleGrantedAuthority("APP_LEGACY_ACCESS"))
+                        List.of(
+                                new SimpleGrantedAuthority("ROLE_ADMIN"),
+                                new SimpleGrantedAuthority("ROLE_USER"),
+                                new SimpleGrantedAuthority("APP_GRAFANA_ACCESS"),
+                                new SimpleGrantedAuthority("APP_docs-app_viewer")
+                        )
                 )
         );
         when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
@@ -533,7 +540,8 @@ class RestoreCredentialServiceTest {
         String origin = "android:apk-key-hash:porturlReleaseHash123";
         service.verifyRegistration(buildRegistrationJson(credIdBytes, regChallenge, origin, rpId, keyPair));
 
-        // Admin strips ROLE_ADMIN in Keycloak, leaving only realm role "user", "APP_GRAFANA_ACCESS", and client role "viewer"
+        // Admin strips ROLE_ADMIN in Keycloak; Keycloak also has an internal role ("uma_authorization")
+        // and another client's role ("other-client:secret") that were NOT emitted in the original PortUrl JWT.
         RoleMappingResource roleMapping = mock(RoleMappingResource.class);
         RoleScopeResource realmLevel = mock(RoleScopeResource.class);
         when(userResource.roles()).thenReturn(roleMapping);
@@ -543,16 +551,25 @@ class RestoreCredentialServiceTest {
         userRole.setName("user");
         RoleRepresentation appRole = new RoleRepresentation();
         appRole.setName("APP_GRAFANA_ACCESS");
-        when(realmLevel.listEffective()).thenReturn(List.of(userRole, appRole));
+        RoleRepresentation internalRole = new RoleRepresentation();
+        internalRole.setName("uma_authorization");
+        when(realmLevel.listEffective()).thenReturn(List.of(userRole, appRole, internalRole));
 
         RoleRepresentation clientRole = new RoleRepresentation();
         clientRole.setName("viewer");
         ClientMappingsRepresentation clientMappings = new ClientMappingsRepresentation();
         clientMappings.setClient("docs-app");
         clientMappings.setMappings(List.of(clientRole));
+
+        RoleRepresentation otherClientRole = new RoleRepresentation();
+        otherClientRole.setName("secret");
+        ClientMappingsRepresentation otherClientMappings = new ClientMappingsRepresentation();
+        otherClientMappings.setClient("other-client");
+        otherClientMappings.setMappings(List.of(otherClientRole));
+
         MappingsRepresentation mappings = new MappingsRepresentation();
         mappings.setRealmMappings(List.of(userRole));
-        mappings.setClientMappings(Map.of("docs-app", clientMappings));
+        mappings.setClientMappings(Map.of("docs-app", clientMappings, "other-client", otherClientMappings));
         when(roleMapping.getAll()).thenReturn(mappings);
 
         SecurityContextHolder.clearContext();
@@ -563,10 +580,10 @@ class RestoreCredentialServiceTest {
 
         Jwt restoredJwt = sessionJwtService.getJwtDecoder().decode(session.getAccessToken());
         List<String> restoredAuths = restoredJwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES);
-        assertFalse(restoredAuths.contains("ROLE_ADMIN"));
-        assertTrue(restoredAuths.contains("ROLE_USER"));
-        assertTrue(restoredAuths.contains("APP_GRAFANA_ACCESS"));
-        assertTrue(restoredAuths.contains("APP_docs-app_viewer"));
+        assertFalse(restoredAuths.contains("ROLE_ADMIN"), "Revoked role must be stripped");
+        assertFalse(restoredAuths.contains("ROLE_UMA_AUTHORIZATION"), "Out-of-scope realm role must not be added");
+        assertFalse(restoredAuths.contains("APP_other-client_secret"), "Out-of-scope client role must not be added");
+        assertEquals(List.of("ROLE_USER", "APP_GRAFANA_ACCESS", "APP_docs-app_viewer"), restoredAuths);
 
         // Further role revocation before refresh (user now has zero roles)
         when(realmLevel.listEffective()).thenReturn(List.of());
@@ -578,6 +595,25 @@ class RestoreCredentialServiceTest {
         RestoredSessionResponse refreshed = service.refreshRestoredSession(session.getRefreshToken());
         Jwt refreshedJwt = sessionJwtService.getJwtDecoder().decode(refreshed.getAccessToken());
         assertEquals(List.of(), refreshedJwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES));
+    }
+
+    @Test
+    void registration_rejectedWhenCallerUsesRestoredSessionJwt() {
+        Jwt restoredJwt = Jwt.withTokenValue("restored-bearer")
+                .header("alg", "ES256")
+                .claim("iss", RestoreSessionJwtService.RESTORE_SESSION_ISSUER)
+                .claim("sub", "kc-alice-123")
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(restoredJwt, List.of(new SimpleGrantedAuthority("ROLE_USER"))));
+
+        ResponseStatusException optsEx = assertThrows(ResponseStatusException.class,
+                () -> service.createRegistrationOptions("portal.example.com"));
+        assertEquals(403, optsEx.getStatusCode().value());
+
+        ResponseStatusException verifyEx = assertThrows(ResponseStatusException.class,
+                () -> service.verifyRegistration("{}"));
+        assertEquals(403, verifyEx.getStatusCode().value());
     }
 
     @Test
@@ -603,6 +639,23 @@ class RestoreCredentialServiceTest {
         RestoredSessionResponse session = service.verifyAuthentication(
                 buildAuthenticationJson(credIdB64, authChallenge, origin, rpId, userHandle, keyPair));
         String sharedRefreshToken = session.getRefreshToken();
+
+        // Barrier guarantees both concurrent requests pass initial validity checks before either consumes the token
+        CyclicBarrier preConsumeBarrier = new CyclicBarrier(2);
+        when(sessionTokenRepository.markRevokedIfActive(any(), any())).thenAnswer(inv -> {
+            preConsumeBarrier.await(5, TimeUnit.SECONDS);
+            Long id = inv.getArgument(0);
+            Instant now = inv.getArgument(1);
+            synchronized (storedTokens) {
+                for (RestoreSessionToken t : storedTokens.values()) {
+                    if (id != null && id.equals(t.getId()) && !t.isRevoked() && t.getExpiresAt().isAfter(now)) {
+                        t.setRevoked(true);
+                        return 1;
+                    }
+                }
+                return 0;
+            }
+        });
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         CountDownLatch ready = new CountDownLatch(2);
