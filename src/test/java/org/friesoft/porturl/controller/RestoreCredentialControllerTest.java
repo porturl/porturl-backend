@@ -6,7 +6,6 @@ import org.friesoft.porturl.dto.RestoredSessionResponse;
 import org.friesoft.porturl.security.CustomGrantedAuthoritiesExtractor;
 import org.friesoft.porturl.service.RestoreCredentialService;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -16,7 +15,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -31,12 +30,12 @@ class RestoreCredentialControllerTest {
     static class ControllerTestConfig {
         @Bean
         public RestoreCredentialService restoreCredentialService() {
-            return Mockito.mock(RestoreCredentialService.class);
+            return mock(RestoreCredentialService.class);
         }
 
         @Bean
         public CustomGrantedAuthoritiesExtractor customGrantedAuthoritiesExtractor() {
-            return Mockito.mock(CustomGrantedAuthoritiesExtractor.class);
+            return mock(CustomGrantedAuthoritiesExtractor.class);
         }
     }
 
@@ -76,7 +75,7 @@ class RestoreCredentialControllerTest {
 
         RestoreCredentialRegistrationResponse regResp = new RestoreCredentialRegistrationResponse();
         regResp.setCredentialId("cred-1");
-        when(restoreCredentialService.verifyRegistration(eq("{\"id\":\"cred-1\"}"))).thenReturn(regResp);
+        when(restoreCredentialService.verifyRegistration("{\"id\":\"cred-1\"}")).thenReturn(regResp);
 
         mockMvc.perform(post("/api/auth/restore-credential/registration/verify")
                         .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_USER")))

@@ -54,6 +54,8 @@ public class RestoreCredentialService {
     private static final String REG_PREFIX = "reg:";
     private static final String AUTH_PREFIX = "auth:";
     private static final String DEFAULT_RP_ID = "org.friesoft.porturl";
+    private static final String FIELD_CHALLENGE = "challenge";
+    private static final String FIELD_CLIENT_DATA_JSON = "clientDataJSON";
     private static final Pattern IPV4_PATTERN = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
 
     private final SecureRandom secureRandom = new SecureRandom();
@@ -141,7 +143,7 @@ public class RestoreCredentialService {
         authenticatorSelection.put("userVerification", "required");
 
         Map<String, Object> options = new LinkedHashMap<>();
-        options.put("challenge", challenge);
+        options.put(FIELD_CHALLENGE, challenge);
         options.put("rp", rp);
         options.put("user", userMap);
         options.put("pubKeyCredParams", List.of(es256Param));
@@ -233,7 +235,7 @@ public class RestoreCredentialService {
         cache.put(AUTH_PREFIX + challenge, new PendingAuthenticationChallenge(rpId));
 
         Map<String, Object> options = new LinkedHashMap<>();
-        options.put("challenge", challenge);
+        options.put(FIELD_CHALLENGE, challenge);
         options.put("rpId", rpId);
         options.put("allowCredentials", List.of());
         options.put("userVerification", "discouraged");
@@ -276,14 +278,16 @@ public class RestoreCredentialService {
         try {
             verified = webAuthnVerifier.verifyAuthentication(
                     authenticationResponseJson,
-                    header.challenge(),
-                    credential.getRpId(),
-                    credential.getOrigin(),
-                    credential.getUserHandle(),
-                    credential.getPublicKeySpki(),
-                    credential.getPublicKeyAlg(),
-                    credential.getSignCount(),
-                    properties.getAuth().getRestoreCredentials().getAllowedOrigins()
+                    new WebAuthnRestoreVerifier.AuthenticationExpectation(
+                            header.challenge(),
+                            credential.getRpId(),
+                            credential.getOrigin(),
+                            credential.getUserHandle(),
+                            credential.getPublicKeySpki(),
+                            credential.getPublicKeyAlg(),
+                            credential.getSignCount(),
+                            properties.getAuth().getRestoreCredentials().getAllowedOrigins()
+                    )
             );
         } catch (WebAuthnRestoreVerifier.VerificationException e) {
             log.warn("Restore credential authentication verification failed for cred {}: {}",
@@ -371,7 +375,7 @@ public class RestoreCredentialService {
                 revokeCredentialAndSession(credential, sessionToken, now);
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "User account is disabled");
             }
-        } catch (NotFoundException e) {
+        } catch (NotFoundException _) {
             log.warn("Rejecting restore/refresh for deleted Keycloak user {}", user.getUsername());
             revokeCredentialAndSession(credential, sessionToken, now);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "User account no longer exists");
@@ -486,26 +490,26 @@ public class RestoreCredentialService {
         try {
             JsonNode root = jsonMapper.readTree(registrationResponseJson);
             JsonNode response = root.get("response");
-            if (response == null || !response.hasNonNull("clientDataJSON")) {
+            if (response == null || !response.hasNonNull(FIELD_CLIENT_DATA_JSON)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing clientDataJSON");
             }
             byte[] clientDataBytes = WebAuthnRestoreVerifier.decodeBase64Url(
-                    response.get("clientDataJSON").asString(), "clientDataJSON");
+                    response.get(FIELD_CLIENT_DATA_JSON).asString(), FIELD_CLIENT_DATA_JSON);
             JsonNode clientData = jsonMapper.readTree(new String(clientDataBytes, StandardCharsets.UTF_8));
-            if (!clientData.hasNonNull("challenge")) {
+            if (!clientData.hasNonNull(FIELD_CHALLENGE)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing challenge in clientDataJSON");
             }
-            return clientData.get("challenge").asString();
+            return clientData.get(FIELD_CHALLENGE).asString();
         } catch (ResponseStatusException e) {
             throw e;
-        } catch (Exception e) {
+        } catch (Exception _) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid registrationResponseJson");
         }
     }
 
     private List<String> extractCurrentAuthorities() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication == null || authentication.getAuthorities() == null) {
+        if (authentication == null) {
             return List.of();
         }
         return authentication.getAuthorities().stream()

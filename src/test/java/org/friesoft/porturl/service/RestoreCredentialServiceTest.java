@@ -43,6 +43,7 @@ import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -77,6 +78,8 @@ class RestoreCredentialServiceTest {
 
     private JsonMapper jsonMapper;
     private PorturlProperties properties;
+    private CacheManager cacheManager;
+    private WebAuthnRestoreVerifier verifier;
     private RestoreSessionJwtService sessionJwtService;
     private RestoreCredentialService service;
 
@@ -91,8 +94,8 @@ class RestoreCredentialServiceTest {
         jsonMapper = new JsonMapper();
         properties = new PorturlProperties();
         properties.getKeycloak().setRealm("porturl-local");
-        CacheManager cacheManager = new CacheConfig().cacheManager();
-        WebAuthnRestoreVerifier verifier = new WebAuthnRestoreVerifier(jsonMapper);
+        cacheManager = new CacheConfig().cacheManager();
+        verifier = new WebAuthnRestoreVerifier(jsonMapper);
         sessionJwtService = new RestoreSessionJwtService(signingKeyRepository, properties);
         service = new RestoreCredentialService(
                 credentialRepository,
@@ -123,7 +126,7 @@ class RestoreCredentialServiceTest {
         testUser.setProviderUserId("kc-alice-123");
 
         lenient().when(signingKeyRepository.findById(RestoreSigningKey.SINGLETON_ID))
-                .thenAnswer(inv -> Optional.ofNullable(storedSigningKey.get()));
+                .thenAnswer(_ -> Optional.ofNullable(storedSigningKey.get()));
         lenient().when(signingKeyRepository.save(any(RestoreSigningKey.class))).thenAnswer(inv -> {
             RestoreSigningKey k = inv.getArgument(0);
             storedSigningKey.set(k);
@@ -138,6 +141,11 @@ class RestoreCredentialServiceTest {
             storedCreds.put(c.getCredentialId(), c);
             return c;
         });
+        lenient().doAnswer(inv -> {
+            RestoreCredential c = inv.getArgument(0);
+            storedCreds.remove(c.getCredentialId());
+            return null;
+        }).when(credentialRepository).delete(any(RestoreCredential.class));
         lenient().when(credentialRepository.findByCredentialId(any())).thenAnswer(inv ->
                 Optional.ofNullable(storedCreds.get(inv.getArgument(0))));
         lenient().when(credentialRepository.findByUserIdAndRevokedFalseOrderByLastUsedAtAsc(any())).thenAnswer(inv -> {
@@ -175,7 +183,6 @@ class RestoreCredentialServiceTest {
 
     @Test
     void fullLifecycle_registerAuthenticateRefreshAndRevoke() throws Exception {
-        // 1. Authenticated user registers restore credential
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(
                         "kc-alice-123",
@@ -203,7 +210,7 @@ class RestoreCredentialServiceTest {
         assertEquals(credIdB64, registered.getCredentialId());
         assertEquals(RestoreCredential.TYPE_RESTORE_KEY, storedCreds.get(credIdB64).getCredentialType());
 
-        // 2. Unauthenticated new phone authenticates silently with transferred restore credential
+        // Unauthenticated new phone authenticates silently
         SecurityContextHolder.clearContext();
         RestoreCredentialOptionsResponse authOptionsResp = service.createAuthenticationOptions("portal.example.com");
         JsonNode authOptions = jsonMapper.readTree(authOptionsResp.getOptionsJson());
@@ -218,27 +225,27 @@ class RestoreCredentialServiceTest {
         assertNotNull(session.getRefreshToken());
         assertEquals(credIdB64, session.getCredentialId());
 
-        // Verify issued JWT decodes cleanly and preserves user claims & authorities
         Jwt decoded = sessionJwtService.getJwtDecoder().decode(session.getAccessToken());
         assertEquals("kc-alice-123", decoded.getSubject());
         assertEquals("alice", decoded.getClaimAsString("preferred_username"));
         assertEquals(RestoreSessionJwtService.RESTORE_SESSION_ISSUER, decoded.getClaimAsString("iss"));
         assertTrue(decoded.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES).contains("ROLE_ADMIN"));
 
-        // 3. Refresh rotates token and invalidates the previous refresh token
-        RestoredSessionResponse refreshed = service.refreshRestoredSession(session.getRefreshToken());
-        assertNotEquals(session.getRefreshToken(), refreshed.getRefreshToken());
-        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(session.getRefreshToken()));
+        // Refresh rotates token and invalidates the previous refresh token
+        String oldRefreshToken = session.getRefreshToken();
+        RestoredSessionResponse refreshed = service.refreshRestoredSession(oldRefreshToken);
+        String newRefreshToken = refreshed.getRefreshToken();
+        assertNotEquals(oldRefreshToken, newRefreshToken);
+        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(oldRefreshToken));
 
-        // 4. Revoke invalidates both the restore credential and active refresh token
+        // Revoke invalidates both the restore credential and active refresh token
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("kc-alice-123", "token", List.of()));
-        service.revoke(credIdB64, refreshed.getRefreshToken());
+        service.revoke(credIdB64, newRefreshToken);
 
         assertTrue(storedCreds.get(credIdB64).isRevoked());
-        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(refreshed.getRefreshToken()));
+        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(newRefreshToken));
 
-        // Subsequent authentication with revoked credential must be rejected
         SecurityContextHolder.clearContext();
         String authChallenge2 = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson())
                 .get("challenge").asString();
@@ -247,13 +254,165 @@ class RestoreCredentialServiceTest {
     }
 
     @Test
-    void resolveRpId_fallsBackToDefaultForIpAddressesAndUsesConfiguredOverride() {
+    void resolveRpId_handlesNullIpPortsAndConfiguredOverride() {
+        assertEquals("org.friesoft.porturl", service.resolveRpId(null));
+        assertEquals("org.friesoft.porturl", service.resolveRpId("  "));
         assertEquals("org.friesoft.porturl", service.resolveRpId("192.168.1.50"));
         assertEquals("org.friesoft.porturl", service.resolveRpId("[::1]"));
         assertEquals("portal.home.arpa", service.resolveRpId("portal.home.arpa:8443"));
 
         properties.getAuth().getRestoreCredentials().setRpId("custom.rp.example");
         assertEquals("custom.rp.example", service.resolveRpId("portal.home.arpa"));
+    }
+
+    @Test
+    void disabledFeature_returnsNotFound() {
+        properties.getAuth().getRestoreCredentials().setEnabled(false);
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> service.createAuthenticationOptions("portal.example.com"));
+        assertEquals(404, ex.getStatusCode().value());
+    }
+
+    @Test
+    void registrationEdgeCases_invalidPayloadWrongUserConflictAndMaxEviction() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+
+        // Invalid registration JSON payloads
+        assertThrows(ResponseStatusException.class, () -> service.verifyRegistration("not-json"));
+        assertThrows(ResponseStatusException.class, () -> service.verifyRegistration("{\"response\":{}}"));
+        String missingChalClientData = WebAuthnRestoreVerifier.encodeBase64Url("{\"type\":\"webauthn.create\"}".getBytes(StandardCharsets.UTF_8));
+        String missingChalPayload = "{\"response\":{\"clientDataJSON\":\"" + missingChalClientData + "\"}}";
+        assertThrows(ResponseStatusException.class, () -> service.verifyRegistration(missingChalPayload));
+
+        // Unknown/expired challenge
+        String validClientData = WebAuthnRestoreVerifier.encodeBase64Url("{\"challenge\":\"unknown\"}".getBytes(StandardCharsets.UTF_8));
+        String unknownChalPayload = "{\"response\":{\"clientDataJSON\":\"" + validClientData + "\"}}";
+        assertThrows(ResponseStatusException.class, () -> service.verifyRegistration(unknownChalPayload));
+
+        // Challenge belongs to another user -> 403
+        JsonNode regOpts = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        String challengeForAlice = regOpts.get("challenge").asString();
+        User bob = new User();
+        bob.setId(99L);
+        bob.setUsername("bob");
+        when(userService.getOrProvisionCurrentUser()).thenReturn(bob);
+        KeyPair kp = generateEcKeyPair();
+        String regJsonForBob = buildRegistrationJson("c-bob".getBytes(StandardCharsets.UTF_8), challengeForAlice, "android:apk-key-hash:hash1", "portal.example.com", kp);
+        ResponseStatusException forbiddenEx = assertThrows(ResponseStatusException.class, () -> service.verifyRegistration(regJsonForBob));
+        assertEquals(403, forbiddenEx.getStatusCode().value());
+
+        // Max credentials eviction (max = 1 -> second registration evicts first)
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        properties.getAuth().getRestoreCredentials().setMaxCredentialsPerUser(1);
+        byte[] cred1 = "cred-one".getBytes(StandardCharsets.UTF_8);
+        byte[] cred2 = "cred-two".getBytes(StandardCharsets.UTF_8);
+        String c1 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        service.verifyRegistration(buildRegistrationJson(cred1, c1, "android:apk-key-hash:hash1", "portal.example.com", kp));
+        // Make cred1 slightly older so eviction order is deterministic
+        storedCreds.get(WebAuthnRestoreVerifier.encodeBase64Url(cred1)).setLastUsedAt(Instant.now().minusSeconds(60));
+
+        String c2 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        service.verifyRegistration(buildRegistrationJson(cred2, c2, "android:apk-key-hash:hash1", "portal.example.com", kp));
+        assertFalse(storedCreds.containsKey(WebAuthnRestoreVerifier.encodeBase64Url(cred1)));
+        assertTrue(storedCreds.containsKey(WebAuthnRestoreVerifier.encodeBase64Url(cred2)));
+
+        // Different user trying to register an already-taken credentialId -> 409
+        when(userService.getOrProvisionCurrentUser()).thenReturn(bob);
+        String cBob = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        String conflictJson = buildRegistrationJson(cred2, cBob, "android:apk-key-hash:hash1", "portal.example.com", kp);
+        ResponseStatusException conflictEx = assertThrows(ResponseStatusException.class, () -> service.verifyRegistration(conflictJson));
+        assertEquals(409, conflictEx.getStatusCode().value());
+    }
+
+    @Test
+    void authenticationAndRefreshEdgeCases_missingTokensRpMismatchTransientKeycloakAndRevokeByTokenOnly() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        when(userService.findCurrentUserOptional()).thenReturn(Optional.empty());
+
+        // Bad assertion JSON -> 400
+        assertThrows(ResponseStatusException.class, () -> service.verifyAuthentication("bad-json"));
+
+        // Missing/unknown refresh tokens -> 401
+        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(null));
+        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession("  "));
+        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession("nonexistent-token"));
+
+        // Register credential on portal.example.com
+        JsonNode regOpts = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        String regChallenge = regOpts.get("challenge").asString();
+        String userHandle = regOpts.get("user").get("id").asString();
+        KeyPair kp = generateEcKeyPair();
+        byte[] credBytes = "edge-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credBytes);
+        String origin = "android:apk-key-hash:hashEdge";
+        service.verifyRegistration(buildRegistrationJson(credBytes, regChallenge, origin, "portal.example.com", kp));
+
+        // Unknown challenge -> 401
+        String unknownChalAuth = buildAuthenticationJson(credIdB64, "missing-chal", origin, "portal.example.com", userHandle, kp);
+        assertThrows(ResponseStatusException.class, () -> service.verifyAuthentication(unknownChalAuth));
+
+        // rpId mismatch between challenge host and registered credential -> 401
+        String otherRpChal = jsonMapper.readTree(service.createAuthenticationOptions("other.example.com").getOptionsJson()).get("challenge").asString();
+        String wrongRpAuth = buildAuthenticationJson(credIdB64, otherRpChal, origin, "other.example.com", userHandle, kp);
+        assertThrows(ResponseStatusException.class, () -> service.verifyAuthentication(wrongRpAuth));
+
+        // Transient Keycloak error still succeeds gracefully (fail-open on network blip)
+        when(userResource.toRepresentation()).thenThrow(new RuntimeException("Keycloak temporarily unreachable"));
+        String authChal = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse session = service.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, authChal, origin, "portal.example.com", userHandle, kp));
+        assertNotNull(session.getRefreshToken());
+
+        // Corrupt rolesSnapshot handled gracefully during refresh
+        storedTokens.values().forEach(t -> t.setRolesSnapshot("not-valid-json"));
+        RestoredSessionResponse refreshed = service.refreshRestoredSession(session.getRefreshToken());
+        assertNotNull(refreshed.getAccessToken());
+
+        // Unauthenticated revoke by refreshToken alone revokes both token and associated credential
+        service.revoke(null, refreshed.getRefreshToken());
+        assertTrue(storedCreds.get(credIdB64).isRevoked());
+
+        // Refreshing when associated credential is revoked -> 401
+        String revokedRefreshToken = refreshed.getRefreshToken();
+        assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(revokedRefreshToken));
+    }
+
+    @Test
+    void worksWithoutKeycloakAdminClientAndFallsBackToAdminRealm() throws Exception {
+        properties.getKeycloak().setRealm("");
+        properties.getKeycloak().getAdmin().setRealm("");
+        RestoreCredentialService noKcService = new RestoreCredentialService(
+                credentialRepository,
+                sessionTokenRepository,
+                userService,
+                verifier,
+                sessionJwtService,
+                cacheManager,
+                properties,
+                jsonMapper,
+                null
+        );
+
+        User minimalUser = new User();
+        minimalUser.setId(77L);
+        minimalUser.setUsername("carol");
+        when(userService.getOrProvisionCurrentUser()).thenReturn(minimalUser);
+
+        JsonNode regOpts = jsonMapper.readTree(noKcService.createRegistrationOptions("portal.example.com").getOptionsJson());
+        assertEquals("carol", regOpts.get("user").get("displayName").asString());
+        String regChallenge = regOpts.get("challenge").asString();
+        String userHandle = regOpts.get("user").get("id").asString();
+
+        KeyPair kp = generateEcKeyPair();
+        byte[] credBytes = "carol-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credBytes);
+        String origin = "android:apk-key-hash:carolHash";
+        noKcService.verifyRegistration(buildRegistrationJson(credBytes, regChallenge, origin, "portal.example.com", kp));
+
+        String authChal = jsonMapper.readTree(noKcService.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse restored = noKcService.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, authChal, origin, "portal.example.com", userHandle, kp));
+        assertNotNull(restored.getAccessToken());
     }
 
     @Test
@@ -273,7 +432,6 @@ class RestoreCredentialServiceTest {
         String origin = "android:apk-key-hash:porturlReleaseHash123";
         service.verifyRegistration(buildRegistrationJson(credIdBytes, regChallenge, origin, rpId, keyPair));
 
-        // Disable user in Keycloak
         UserRepresentation disabledRep = new UserRepresentation();
         disabledRep.setId("kc-alice-123");
         disabledRep.setEnabled(false);
@@ -313,11 +471,11 @@ class RestoreCredentialServiceTest {
         RestoredSessionResponse session = service.verifyAuthentication(
                 buildAuthenticationJson(credIdB64, authChallenge, origin, rpId, userHandle, keyPair));
 
-        // User is later deleted from Keycloak
         when(userResource.toRepresentation()).thenThrow(new NotFoundException("User not found"));
 
+        String refreshToken = session.getRefreshToken();
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
-                () -> service.refreshRestoredSession(session.getRefreshToken()));
+                () -> service.refreshRestoredSession(refreshToken));
         assertEquals(401, ex.getStatusCode().value());
         assertTrue(storedCreds.get(credIdB64).isRevoked());
     }
@@ -379,7 +537,7 @@ class RestoreCredentialServiceTest {
         ));
         ByteBuffer authData = ByteBuffer.allocate(37);
         authData.put(WebAuthnRestoreVerifier.sha256(rpId.getBytes(StandardCharsets.UTF_8)));
-        authData.put((byte) 0x01); // UP=true, UV=false
+        authData.put((byte) 0x01);
         authData.putInt(0);
         byte[] authDataBytes = authData.array();
 

@@ -1,6 +1,5 @@
 package org.friesoft.porturl.controller;
 
-import jakarta.servlet.http.HttpServletRequest;
 import org.friesoft.porturl.api.RestoreCredentialApi;
 import org.friesoft.porturl.dto.RestoreCredentialAuthenticationRequest;
 import org.friesoft.porturl.dto.RestoreCredentialOptionsResponse;
@@ -66,10 +65,7 @@ public class RestoreCredentialController extends BaseController implements Resto
 
     private String resolveRequestHost() {
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
-            HttpServletRequest request = attrs.getRequest();
-            if (request != null) {
-                return request.getServerName();
-            }
+            return attrs.getRequest().getServerName();
         }
         return null;
     }

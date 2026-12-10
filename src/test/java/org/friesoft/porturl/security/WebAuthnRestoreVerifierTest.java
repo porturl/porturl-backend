@@ -11,6 +11,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.security.interfaces.ECPublicKey;
+import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -56,9 +57,8 @@ class WebAuthnRestoreVerifierTest {
         assertEquals(ORIGIN, reg.origin());
         assertEquals(0L, reg.signCount());
 
-        // Silent restore assertion: UP=true (0x01), UV=false
         String authChallenge = "YXV0aC1jaGFsbGVuZ2UtMzItYnl0ZXM";
-        String authJson = buildAuthenticationResponseJson(authChallenge, ORIGIN, RP_ID, 0x01, 0L, USER_HANDLE, ecKeyPair);
+        String authJson = buildAuthenticationResponseJson(authChallenge, ORIGIN, RP_ID, 0x01, 0L, USER_HANDLE, ecKeyPair, "SHA256withECDSA");
 
         WebAuthnRestoreVerifier.ParsedAssertionHeader header = verifier.parseAssertionHeader(authJson);
         assertEquals(credentialIdB64, header.credentialId());
@@ -68,34 +68,116 @@ class WebAuthnRestoreVerifierTest {
 
         WebAuthnRestoreVerifier.VerifiedAuthentication auth = verifier.verifyAuthentication(
                 authJson,
-                authChallenge,
-                RP_ID,
-                reg.origin(),
-                USER_HANDLE,
-                reg.publicKeySpkiBase64Url(),
-                reg.publicKeyAlg(),
-                reg.signCount(),
-                List.of(ORIGIN)
+                expectation(authChallenge, RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), reg.signCount(), List.of(ORIGIN))
         );
         assertEquals(credentialIdB64, auth.credentialId());
         assertEquals(0L, auth.newSignCount());
     }
 
     @Test
-    void verifyRegistration_rejectsWrongOriginOrNonAndroidOrigin() throws Exception {
+    void verifyRegistration_andAuthentication_supportsRs256Keys() throws Exception {
+        KeyPairGenerator rsaGen = KeyPairGenerator.getInstance("RSA");
+        rsaGen.initialize(2048);
+        KeyPair rsaKeyPair = rsaGen.generateKeyPair();
+
+        byte[] coseRsaKey = encodeCoseRsaPublicKey((RSAPublicKey) rsaKeyPair.getPublic());
+        String regJson = buildRegistrationWithCustomCoseKey(CHALLENGE, ORIGIN, RP_ID, 0x41, 1L, credentialIdBytes, coseRsaKey);
+
+        WebAuthnRestoreVerifier.VerifiedRegistration reg = verifier.verifyRegistration(regJson, CHALLENGE, RP_ID, List.of());
+        assertEquals(WebAuthnRestoreVerifier.COSE_ALG_RS256, reg.publicKeyAlg());
+
+        String authJson = buildAuthenticationResponseJson("rsa-chal", ORIGIN, RP_ID, 0x01, 2L, null, rsaKeyPair, "SHA256withRSA");
+        WebAuthnRestoreVerifier.VerifiedAuthentication auth = verifier.verifyAuthentication(
+                authJson,
+                expectation("rsa-chal", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 1L, null)
+        );
+        assertEquals(2L, auth.newSignCount());
+    }
+
+    @Test
+    void verifyRegistration_rejectsInvalidTypeFlagsLengthAndMismatches() throws Exception {
+        // Wrong clientDataJSON type
+        String wrongTypeJson = buildRawRegistration(
+                Map.of("type", "webauthn.get", "challenge", CHALLENGE, "origin", ORIGIN),
+                encodeAttestationObject(buildAuthData(RP_ID, 0x41, 0L, credentialIdBytes, encodeCoseEc2PublicKey((ECPublicKey) ecKeyPair.getPublic())))
+        );
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(wrongTypeJson, CHALLENGE, RP_ID, List.of()));
+
+        // Short authData (< 55 bytes)
+        String shortAuthDataJson = buildRawRegistration(
+                Map.of("type", "webauthn.create", "challenge", CHALLENGE, "origin", ORIGIN),
+                encodeAttestationObject(new byte[40])
+        );
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(shortAuthDataJson, CHALLENGE, RP_ID, List.of()));
+
+        // Missing UP flag (0x40 without 0x01)
+        String noUpJson = buildRegistrationResponseJson(CHALLENGE, ORIGIN, RP_ID, 0x40, 0L);
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(noUpJson, CHALLENGE, RP_ID, List.of()));
+
+        // Missing AT flag (0x01 without 0x40)
+        String noAtJson = buildRegistrationResponseJson(CHALLENGE, ORIGIN, RP_ID, 0x01, 0L);
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(noAtJson, CHALLENGE, RP_ID, List.of()));
+
+        // Invalid credentialIdLen = 0
+        byte[] zeroCredLenAuthData = buildAuthData(RP_ID, 0x41, 0L, new byte[0], encodeCoseEc2PublicKey((ECPublicKey) ecKeyPair.getPublic()));
+        String zeroCredLenJson = buildRawRegistration(
+                Map.of("type", "webauthn.create", "challenge", CHALLENGE, "origin", ORIGIN),
+                encodeAttestationObject(zeroCredLenAuthData)
+        );
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(zeroCredLenJson, CHALLENGE, RP_ID, List.of()));
+
+        // Credential ID mismatch between response.id and authData
+        String mismatchCredJson = buildRegistrationWithCustomCoseKey(
+                CHALLENGE, ORIGIN, RP_ID, 0x41, 0L,
+                "other-cred-id".getBytes(StandardCharsets.UTF_8),
+                encodeCoseEc2PublicKey((ECPublicKey) ecKeyPair.getPublic())
+        );
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(mismatchCredJson, CHALLENGE, RP_ID, List.of()));
+
+        // Unsupported EC curve (crv = 2)
+        ByteArrayOutputStream badCrv = new ByteArrayOutputStream();
+        writeCborHeader(badCrv, 5, 3);
+        writeCborInt(badCrv, 1);
+        writeCborInt(badCrv, 2);
+        writeCborInt(badCrv, 3);
+        writeCborInt(badCrv, -7);
+        writeCborInt(badCrv, -1);
+        writeCborInt(badCrv, 2);
+        String badCrvJson = buildRegistrationWithCustomCoseKey(CHALLENGE, ORIGIN, RP_ID, 0x41, 0L, credentialIdBytes, badCrv.toByteArray());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(badCrvJson, CHALLENGE, RP_ID, List.of()));
+
+        // Unsupported COSE key type/alg (kty = 1, alg = -8)
+        ByteArrayOutputStream badAlg = new ByteArrayOutputStream();
+        writeCborHeader(badAlg, 5, 2);
+        writeCborInt(badAlg, 1);
+        writeCborInt(badAlg, 1);
+        writeCborInt(badAlg, 3);
+        writeCborInt(badAlg, -8);
+        String badAlgJson = buildRegistrationWithCustomCoseKey(CHALLENGE, ORIGIN, RP_ID, 0x41, 0L, credentialIdBytes, badAlg.toByteArray());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(badAlgJson, CHALLENGE, RP_ID, List.of()));
+    }
+
+    @Test
+    void verifyRegistration_rejectsWrongOriginChallengeOrRpId() throws Exception {
         String webOriginReg = buildRegistrationResponseJson(CHALLENGE, "https://portal.example.com", RP_ID, 0x41, 0L);
         assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
                 () -> verifier.verifyRegistration(webOriginReg, CHALLENGE, RP_ID, List.of()));
 
+        String emptyHashOriginReg = buildRegistrationResponseJson(CHALLENGE, "android:apk-key-hash:", RP_ID, 0x41, 0L);
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(emptyHashOriginReg, CHALLENGE, RP_ID, List.of()));
+
         String regJson = buildRegistrationResponseJson(CHALLENGE, ORIGIN, RP_ID, 0x41, 0L);
         assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
                 () -> verifier.verifyRegistration(regJson, CHALLENGE, RP_ID, List.of("android:apk-key-hash:other")));
-    }
-
-    @Test
-    void verifyRegistration_rejectsWrongChallengeOrRpId() throws Exception {
-        String regJson = buildRegistrationResponseJson(CHALLENGE, ORIGIN, RP_ID, 0x41, 0L);
-
         assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
                 () -> verifier.verifyRegistration(regJson, "wrong-challenge", RP_ID, List.of()));
         assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
@@ -103,32 +185,69 @@ class WebAuthnRestoreVerifierTest {
     }
 
     @Test
-    void verifyAuthentication_rejectsInvalidSignatureOrSignCountRegression() throws Exception {
+    void verifyAuthentication_rejectsInvalidSignatureSignCountFlagsAndBadInputs() throws Exception {
         String regJson = buildRegistrationResponseJson(CHALLENGE, ORIGIN, RP_ID, 0x41, 5L);
         WebAuthnRestoreVerifier.VerifiedRegistration reg = verifier.verifyRegistration(regJson, CHALLENGE, RP_ID, List.of());
 
-        // Sign with a different keypair -> signature must fail
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
         kpg.initialize(new ECGenParameterSpec("secp256r1"));
         KeyPair wrongKey = kpg.generateKeyPair();
 
-        String badSigAuth = buildAuthenticationResponseJson("chal2", ORIGIN, RP_ID, 0x01, 6L, USER_HANDLE, wrongKey);
-        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
-                () -> verifier.verifyAuthentication(badSigAuth, "chal2", RP_ID, reg.origin(), USER_HANDLE,
-                        reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), reg.signCount(), List.of()));
+        // Wrong signing key
+        String badSigAuth = buildAuthenticationResponseJson("chal2", ORIGIN, RP_ID, 0x01, 6L, USER_HANDLE, wrongKey, "SHA256withECDSA");
+        var badSigExp = expectation("chal2", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), reg.signCount(), List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(badSigAuth, badSigExp));
 
-        // SignCount did not advance (5 -> 5) -> must fail
-        String staleCountAuth = buildAuthenticationResponseJson("chal3", ORIGIN, RP_ID, 0x01, 5L, USER_HANDLE, ecKeyPair);
-        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
-                () -> verifier.verifyAuthentication(staleCountAuth, "chal3", RP_ID, reg.origin(), USER_HANDLE,
-                        reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), reg.signCount(), List.of()));
+        // Unsupported alg during verification
+        var badAlgExp = expectation("chal2", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), -999, reg.signCount(), List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(badSigAuth, badAlgExp));
+
+        // SignCount did not advance (5 -> 5)
+        String staleCountAuth = buildAuthenticationResponseJson("chal3", ORIGIN, RP_ID, 0x01, 5L, USER_HANDLE, ecKeyPair, "SHA256withECDSA");
+        var staleExp = expectation("chal3", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), reg.signCount(), List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(staleCountAuth, staleExp));
+
+        // Missing UP flag (0x00)
+        String noUpAuth = buildAuthenticationResponseJson("chal4", ORIGIN, RP_ID, 0x00, 6L, USER_HANDLE, ecKeyPair, "SHA256withECDSA");
+        var noUpExp = expectation("chal4", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 5L, List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(noUpAuth, noUpExp));
+
+        // Challenge mismatch
+        String wrongChalAuth = buildAuthenticationResponseJson("other", ORIGIN, RP_ID, 0x01, 6L, USER_HANDLE, ecKeyPair, "SHA256withECDSA");
+        var chalExp = expectation("expected", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 5L, List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(wrongChalAuth, chalExp));
+
+        // Short authenticatorData (< 37 bytes)
+        byte[] clientDataBytes = jsonMapper.writeValueAsBytes(Map.of("type", "webauthn.get", "challenge", "short", "origin", ORIGIN));
+        String shortAuthDataJson = jsonMapper.writeValueAsString(Map.of(
+                "id", credentialIdB64,
+                "response", Map.of(
+                        "clientDataJSON", WebAuthnRestoreVerifier.encodeBase64Url(clientDataBytes),
+                        "authenticatorData", WebAuthnRestoreVerifier.encodeBase64Url(new byte[20]),
+                        "signature", WebAuthnRestoreVerifier.encodeBase64Url(new byte[16])
+                )
+        ));
+        var shortExp = expectation("short", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 0L, List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(shortAuthDataJson, shortExp));
+
+        // Wrong type in parseAssertionHeader and verifyAuthentication
+        byte[] wrongTypeBytes = jsonMapper.writeValueAsBytes(Map.of("type", "webauthn.create", "challenge", "c", "origin", ORIGIN));
+        String wrongTypeAuthJson = jsonMapper.writeValueAsString(Map.of(
+                "id", credentialIdB64,
+                "response", Map.of(
+                        "clientDataJSON", WebAuthnRestoreVerifier.encodeBase64Url(wrongTypeBytes),
+                        "authenticatorData", WebAuthnRestoreVerifier.encodeBase64Url(new byte[37]),
+                        "signature", WebAuthnRestoreVerifier.encodeBase64Url(new byte[16])
+                )
+        ));
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.parseAssertionHeader(wrongTypeAuthJson));
+        var wrongTypeExp = expectation("c", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 0L, List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(wrongTypeAuthJson, wrongTypeExp));
 
         // Advancing signCount (5 -> 6) -> succeeds
-        String okAuth = buildAuthenticationResponseJson("chal4", ORIGIN, RP_ID, 0x01, 6L, USER_HANDLE, ecKeyPair);
-        WebAuthnRestoreVerifier.VerifiedAuthentication verified = verifier.verifyAuthentication(
-                okAuth, "chal4", RP_ID, reg.origin(), USER_HANDLE,
-                reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), reg.signCount(), List.of());
-        assertEquals(6L, verified.newSignCount());
+        String okAuth = buildAuthenticationResponseJson("chalOk", ORIGIN, RP_ID, 0x01, 6L, USER_HANDLE, ecKeyPair, "SHA256withECDSA");
+        var okExp = expectation("chalOk", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 5L, List.of());
+        assertEquals(6L, verifier.verifyAuthentication(okAuth, okExp).newSignCount());
     }
 
     @Test
@@ -137,19 +256,96 @@ class WebAuthnRestoreVerifierTest {
         WebAuthnRestoreVerifier.VerifiedRegistration reg = verifier.verifyRegistration(regJson, CHALLENGE, RP_ID, List.of());
 
         String differentOriginAuth = buildAuthenticationResponseJson(
-                "chal5", "android:apk-key-hash:differentHash", RP_ID, 0x01, 0L, USER_HANDLE, ecKeyPair);
-        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
-                () -> verifier.verifyAuthentication(differentOriginAuth, "chal5", RP_ID, reg.origin(), USER_HANDLE,
-                        reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 0L, List.of()));
+                "chal5", "android:apk-key-hash:differentHash", RP_ID, 0x01, 0L, USER_HANDLE, ecKeyPair, "SHA256withECDSA");
+        var originExp = expectation("chal5", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 0L, List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(differentOriginAuth, originExp));
 
         String wrongUserHandleAuth = buildAuthenticationResponseJson(
-                "chal6", ORIGIN, RP_ID, 0x01, 0L, "other-handle", ecKeyPair);
-        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
-                () -> verifier.verifyAuthentication(wrongUserHandleAuth, "chal6", RP_ID, reg.origin(), USER_HANDLE,
-                        reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 0L, List.of()));
+                "chal6", ORIGIN, RP_ID, 0x01, 0L, "other-handle", ecKeyPair, "SHA256withECDSA");
+        var handleExp = expectation("chal6", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 0L, List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.verifyAuthentication(wrongUserHandleAuth, handleExp));
+    }
+
+    @Test
+    void jsonAndBase64AndCborEdgeCases() {
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.parseAssertionHeader(" "));
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.parseAssertionHeader("{not-json"));
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.parseAssertionHeader("{\"id\":\"abc\"}"));
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.parseAssertionHeader("{\"id\":\"\",\"response\":{}}"));
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> WebAuthnRestoreVerifier.decodeBase64Url("%%%invalid%%%", "field"));
+
+        // CBOR map with array, semantic tag (major 6), simple values (false, true, null, other), indefinite array & indefinite map, 4-byte & 8-byte ints
+        ByteArrayOutputStream cbor = new ByteArrayOutputStream();
+        cbor.write((5 << 5) | 31); // indefinite map
+        writeCborText(cbor, "arr");
+        writeCborHeader(cbor, 4, 2); // definite array [true, false]
+        cbor.write((7 << 5) | 21); // true
+        cbor.write((7 << 5) | 20); // false
+        writeCborText(cbor, "indefArr");
+        cbor.write((4 << 5) | 31); // indefinite array [null, simple(19)]
+        cbor.write((7 << 5) | 22); // null
+        cbor.write((7 << 5) | 19); // simple(19)
+        cbor.write(0xFF); // break
+        writeCborText(cbor, "tagged");
+        writeCborHeader(cbor, 6, 1); // semantic tag 1 wrapping uint32
+        writeCborHeader(cbor, 0, 70_000L); // 4-byte uint32 (additionalInfo 26)
+        writeCborText(cbor, "big");
+        cbor.write((0 << 5) | 27); // 8-byte uint64 (additionalInfo 27)
+        cbor.writeBytes(ByteBuffer.allocate(8).putLong(5_000_000_000L).array());
+        cbor.write(0xFF); // end indefinite map
+
+        var decoded = verifier.decodeCborMap(cbor.toByteArray(), 0);
+        assertNotNull(decoded);
+
+        // Error cases in CBOR decoder
+        byte[] notAMap = new byte[]{0x01};
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(notAMap, 0));
+
+        byte[] empty = new byte[0];
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(empty, 0));
+
+        byte[] truncatedUint16 = new byte[]{(byte) ((5 << 5) | 25), 0x00};
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(truncatedUint16, 0));
+
+        byte[] invalidAdditionalInfo = new byte[]{(byte) ((5 << 5) | 28)};
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(invalidAdditionalInfo, 0));
+
+        byte[] unterminatedIndefMap = new byte[]{(byte) ((5 << 5) | 31), 0x01, 0x02};
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(unterminatedIndefMap, 0));
+
+        byte[] unterminatedIndefArr = new byte[]{(byte) ((5 << 5) | 1), 0x01, (byte) ((4 << 5) | 31), 0x01};
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(unterminatedIndefArr, 0));
+
+        byte[] unsupportedIndefBytes = new byte[]{(byte) ((5 << 5) | 1), 0x01, (byte) ((2 << 5) | 31)};
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(unsupportedIndefBytes, 0));
+
+        // Excessive nesting depth (> 16)
+        ByteArrayOutputStream deep = new ByteArrayOutputStream();
+        for (int i = 0; i < 18; i++) {
+            deep.write((5 << 5) | 1);
+            deep.write(0x00);
+        }
+        deep.write(0x00);
+        byte[] deepBytes = deep.toByteArray();
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(deepBytes, 0));
     }
 
     // --- Test WebAuthn payload builders ---
+
+    private WebAuthnRestoreVerifier.AuthenticationExpectation expectation(
+            String challenge,
+            String rpId,
+            String origin,
+            String userHandle,
+            String spki,
+            int alg,
+            long signCount,
+            List<String> allowedOrigins
+    ) {
+        return new WebAuthnRestoreVerifier.AuthenticationExpectation(
+                challenge, rpId, origin, userHandle, spki, alg, signCount, allowedOrigins
+        );
+    }
 
     private String buildRegistrationResponseJson(
             String challenge,
@@ -158,26 +354,31 @@ class WebAuthnRestoreVerifierTest {
             int flags,
             long signCount
     ) throws Exception {
-        byte[] clientDataBytes = jsonMapper.writeValueAsBytes(Map.of(
-                "type", "webauthn.create",
-                "challenge", challenge,
-                "origin", origin
-        ));
-        byte[] coseKey = encodeCoseEc2PublicKey((ECPublicKey) ecKeyPair.getPublic());
-        byte[] rpIdHash = WebAuthnRestoreVerifier.sha256(rpId.getBytes(StandardCharsets.UTF_8));
-        byte[] aaguid = new byte[16];
+        return buildRegistrationWithCustomCoseKey(
+                challenge, origin, rpId, flags, signCount,
+                credentialIdBytes,
+                encodeCoseEc2PublicKey((ECPublicKey) ecKeyPair.getPublic())
+        );
+    }
 
-        ByteBuffer authData = ByteBuffer.allocate(32 + 1 + 4 + 16 + 2 + credentialIdBytes.length + coseKey.length);
-        authData.put(rpIdHash);
-        authData.put((byte) flags);
-        authData.putInt((int) signCount);
-        authData.put(aaguid);
-        authData.putShort((short) credentialIdBytes.length);
-        authData.put(credentialIdBytes);
-        authData.put(coseKey);
+    private String buildRegistrationWithCustomCoseKey(
+            String challenge,
+            String origin,
+            String rpId,
+            int flags,
+            long signCount,
+            byte[] authDataCredId,
+            byte[] coseKey
+    ) throws Exception {
+        byte[] authData = buildAuthData(rpId, flags, signCount, authDataCredId, coseKey);
+        return buildRawRegistration(
+                Map.of("type", "webauthn.create", "challenge", challenge, "origin", origin),
+                encodeAttestationObject(authData)
+        );
+    }
 
-        byte[] attestationObject = encodeAttestationObject(authData.array());
-
+    private String buildRawRegistration(Map<String, Object> clientDataMap, byte[] attestationObject) throws Exception {
+        byte[] clientDataBytes = jsonMapper.writeValueAsBytes(clientDataMap);
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("clientDataJSON", WebAuthnRestoreVerifier.encodeBase64Url(clientDataBytes));
         response.put("attestationObject", WebAuthnRestoreVerifier.encodeBase64Url(attestationObject));
@@ -190,6 +391,19 @@ class WebAuthnRestoreVerifierTest {
         return jsonMapper.writeValueAsString(root);
     }
 
+    private byte[] buildAuthData(String rpId, int flags, long signCount, byte[] credId, byte[] coseKey) {
+        byte[] rpIdHash = WebAuthnRestoreVerifier.sha256(rpId.getBytes(StandardCharsets.UTF_8));
+        ByteBuffer authData = ByteBuffer.allocate(32 + 1 + 4 + 16 + 2 + credId.length + coseKey.length);
+        authData.put(rpIdHash);
+        authData.put((byte) flags);
+        authData.putInt((int) signCount);
+        authData.put(new byte[16]);
+        authData.putShort((short) credId.length);
+        authData.put(credId);
+        authData.put(coseKey);
+        return authData.array();
+    }
+
     private String buildAuthenticationResponseJson(
             String challenge,
             String origin,
@@ -197,7 +411,8 @@ class WebAuthnRestoreVerifierTest {
             int flags,
             long signCount,
             String userHandle,
-            KeyPair signingKeyPair
+            KeyPair signingKeyPair,
+            String sigAlg
     ) throws Exception {
         byte[] clientDataBytes = jsonMapper.writeValueAsBytes(Map.of(
                 "type", "webauthn.get",
@@ -212,7 +427,7 @@ class WebAuthnRestoreVerifierTest {
         byte[] authDataBytes = authData.array();
 
         byte[] clientDataHash = WebAuthnRestoreVerifier.sha256(clientDataBytes);
-        Signature sig = Signature.getInstance("SHA256withECDSA");
+        Signature sig = Signature.getInstance(sigAlg);
         sig.initSign(signingKeyPair.getPrivate());
         sig.update(authDataBytes);
         sig.update(clientDataHash);
@@ -222,7 +437,9 @@ class WebAuthnRestoreVerifierTest {
         response.put("clientDataJSON", WebAuthnRestoreVerifier.encodeBase64Url(clientDataBytes));
         response.put("authenticatorData", WebAuthnRestoreVerifier.encodeBase64Url(authDataBytes));
         response.put("signature", WebAuthnRestoreVerifier.encodeBase64Url(signatureBytes));
-        response.put("userHandle", userHandle);
+        if (userHandle != null) {
+            response.put("userHandle", userHandle);
+        }
 
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("id", credentialIdB64);
@@ -234,11 +451,11 @@ class WebAuthnRestoreVerifierTest {
 
     static byte[] encodeAttestationObject(byte[] authData) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        writeCborHeader(out, 5, 3); // map of 3 entries
+        writeCborHeader(out, 5, 3);
         writeCborText(out, "fmt");
         writeCborText(out, "none");
         writeCborText(out, "attStmt");
-        writeCborHeader(out, 5, 0); // empty map
+        writeCborHeader(out, 5, 0);
         writeCborText(out, "authData");
         writeCborBytes(out, authData);
         return out.toByteArray();
@@ -249,17 +466,31 @@ class WebAuthnRestoreVerifierTest {
         byte[] y = toFixed32(key.getW().getAffineY().toByteArray());
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        writeCborHeader(out, 5, 5); // map of 5 entries
+        writeCborHeader(out, 5, 5);
         writeCborInt(out, 1);
-        writeCborInt(out, 2); // kty = EC2
+        writeCborInt(out, 2);
         writeCborInt(out, 3);
-        writeCborInt(out, -7); // alg = ES256
+        writeCborInt(out, -7);
         writeCborInt(out, -1);
-        writeCborInt(out, 1); // crv = P-256
+        writeCborInt(out, 1);
         writeCborInt(out, -2);
         writeCborBytes(out, x);
         writeCborInt(out, -3);
         writeCborBytes(out, y);
+        return out.toByteArray();
+    }
+
+    static byte[] encodeCoseRsaPublicKey(RSAPublicKey key) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeCborHeader(out, 5, 4);
+        writeCborInt(out, 1);
+        writeCborInt(out, 3); // kty = RSA
+        writeCborInt(out, 3);
+        writeCborInt(out, -257); // alg = RS256
+        writeCborInt(out, -1);
+        writeCborBytes(out, key.getModulus().toByteArray());
+        writeCborInt(out, -2);
+        writeCborBytes(out, key.getPublicExponent().toByteArray());
         return out.toByteArray();
     }
 
