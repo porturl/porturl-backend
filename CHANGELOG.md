@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.3](https://github.com/porturl/porturl-backend/compare/v0.12.2...v0.12.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **prod:** update gradle to v9.9.4 ([#274](https://github.com/porturl/porturl-backend/issues/274)) ([8031ad3](https://github.com/porturl/porturl-backend/commit/8031ad3711aeb536de0bd4e2f09a2b2aa05c9004))
+
 ## [0.12.2](https://github.com/porturl/porturl-backend/compare/v0.12.1...v0.12.2) (2026-12-09)
 
 
