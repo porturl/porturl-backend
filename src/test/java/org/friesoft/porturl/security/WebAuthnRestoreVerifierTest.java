@@ -328,6 +328,78 @@ class WebAuthnRestoreVerifierTest {
         deep.write(0x00);
         byte[] deepBytes = deep.toByteArray();
         assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(deepBytes, 0));
+
+        // Indefinite CBOR array exceeding 1024 entries
+        ByteArrayOutputStream bigIndefArr = new ByteArrayOutputStream();
+        bigIndefArr.write((5 << 5) | 1);
+        writeCborText(bigIndefArr, "a");
+        bigIndefArr.write((4 << 5) | 31);
+        for (int i = 0; i < 1025; i++) {
+            bigIndefArr.write(0x00);
+        }
+        bigIndefArr.write(0xFF);
+        byte[] bigIndefArrBytes = bigIndefArr.toByteArray();
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(bigIndefArrBytes, 0));
+
+        // Indefinite CBOR map exceeding 1024 entries
+        ByteArrayOutputStream bigIndefMap = new ByteArrayOutputStream();
+        bigIndefMap.write((5 << 5) | 31);
+        for (int i = 0; i < 1025; i++) {
+            writeCborInt(bigIndefMap, i);
+            bigIndefMap.write(0x00);
+        }
+        bigIndefMap.write(0xFF);
+        byte[] bigIndefMapBytes = bigIndefMap.toByteArray();
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(bigIndefMapBytes, 0));
+
+        // Indefinite CBOR map with non-text/non-integer key (byte string key)
+        ByteArrayOutputStream badKeyIndefMap = new ByteArrayOutputStream();
+        badKeyIndefMap.write((5 << 5) | 31);
+        writeCborBytes(badKeyIndefMap, new byte[]{1, 2});
+        badKeyIndefMap.write(0x00);
+        badKeyIndefMap.write(0xFF);
+        byte[] badKeyBytes = badKeyIndefMap.toByteArray();
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class, () -> verifier.decodeCborMap(badKeyBytes, 0));
+    }
+
+    @Test
+    void verifyRegistration_rejectsOversizedCredentialId_andSignCountResetToZero() throws Exception {
+        // Credential ID > 384 bytes exceeds VARCHAR(512) Base64URL budget
+        byte[] oversizedCredId = new byte[385];
+        for (int i = 0; i < oversizedCredId.length; i++) {
+            oversizedCredId[i] = (byte) (i & 0xFF);
+        }
+        byte[] authData = buildAuthData(RP_ID, 0x41, 0L, oversizedCredId, encodeCoseEc2PublicKey((ECPublicKey) ecKeyPair.getPublic()));
+        byte[] clientDataBytes = jsonMapper.writeValueAsBytes(Map.of(
+                "type", "webauthn.create",
+                "challenge", CHALLENGE,
+                "origin", ORIGIN
+        ));
+        String oversizedCredIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(oversizedCredId);
+        String oversizedJson = jsonMapper.writeValueAsString(Map.of(
+                "id", oversizedCredIdB64,
+                "rawId", oversizedCredIdB64,
+                "type", "public-key",
+                "response", Map.of(
+                        "clientDataJSON", WebAuthnRestoreVerifier.encodeBase64Url(clientDataBytes),
+                        "attestationObject", WebAuthnRestoreVerifier.encodeBase64Url(encodeAttestationObject(authData))
+                )
+        ));
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyRegistration(oversizedJson, CHALLENGE, RP_ID, List.of()));
+
+        // SignCount reset from non-zero (5) -> 0 must be rejected
+        String regJson = buildRegistrationResponseJson(CHALLENGE, ORIGIN, RP_ID, 0x41, 5L);
+        WebAuthnRestoreVerifier.VerifiedRegistration reg = verifier.verifyRegistration(regJson, CHALLENGE, RP_ID, List.of());
+        String resetToZeroAuth = buildAuthenticationResponseJson("chalZero", ORIGIN, RP_ID, 0x01, 0L, USER_HANDLE, ecKeyPair, "SHA256withECDSA");
+        var resetExp = expectation("chalZero", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 5L, List.of());
+        assertThrows(WebAuthnRestoreVerifier.VerificationException.class,
+                () -> verifier.verifyAuthentication(resetToZeroAuth, resetExp));
+
+        // Transition 0 -> 1 must succeed
+        String zeroToOneAuth = buildAuthenticationResponseJson("chalOne", ORIGIN, RP_ID, 0x01, 1L, USER_HANDLE, ecKeyPair, "SHA256withECDSA");
+        var zeroToOneExp = expectation("chalOne", RP_ID, reg.origin(), USER_HANDLE, reg.publicKeySpkiBase64Url(), reg.publicKeyAlg(), 0L, List.of());
+        assertEquals(1L, verifier.verifyAuthentication(zeroToOneAuth, zeroToOneExp).newSignCount());
     }
 
     // --- Test WebAuthn payload builders ---

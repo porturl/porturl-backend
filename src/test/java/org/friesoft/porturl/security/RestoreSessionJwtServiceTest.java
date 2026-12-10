@@ -126,4 +126,30 @@ class RestoreSessionJwtServiceTest {
         String foreignSerialized = foreignJwt.serialize();
         assertThrows(JwtException.class, () -> decoder.decode(foreignSerialized));
     }
+
+    @Test
+    void signingKeyCreation_usesRequiresNewTransactionAndDoesNotCacheOnRollback() {
+        org.springframework.transaction.PlatformTransactionManager txManager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        org.springframework.transaction.TransactionStatus status = new org.springframework.transaction.support.SimpleTransactionStatus();
+        when(txManager.getTransaction(any())).thenReturn(status);
+        doThrow(new RuntimeException("Simulated DB commit failure")).doNothing().when(txManager).commit(status);
+
+        RestoreSessionJwtService txService = new RestoreSessionJwtService(
+                signingKeyRepository, new PorturlProperties(), txManager);
+
+        User user = new User();
+        user.setUsername("tx-user");
+
+        // First call fails on commit -> key must NOT be cached
+        assertThrows(RuntimeException.class, () -> txService.mintAccessToken(user, List.of("ROLE_USER")));
+        persistedKey.set(null);
+
+        // Second call commits cleanly -> creates and caches key
+        String token = txService.mintAccessToken(user, List.of("ROLE_USER"));
+        assertNotNull(token);
+        assertNotNull(persistedKey.get());
+        verify(txManager, times(2)).getTransaction(argThat(def ->
+                def != null && def.getPropagationBehavior() == org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        verify(txManager, times(2)).commit(status);
+    }
 }

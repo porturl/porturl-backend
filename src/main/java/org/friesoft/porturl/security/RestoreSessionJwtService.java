@@ -19,6 +19,8 @@ import org.friesoft.porturl.config.PorturlProperties;
 import org.friesoft.porturl.entities.RestoreSigningKey;
 import org.friesoft.porturl.entities.User;
 import org.friesoft.porturl.repositories.RestoreSigningKeyRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
@@ -29,6 +31,9 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.Date;
@@ -51,16 +56,34 @@ public class RestoreSessionJwtService {
 
     private final RestoreSigningKeyRepository signingKeyRepository;
     private final PorturlProperties properties;
+    @Nullable
+    private final TransactionTemplate requiresNewTransactionTemplate;
 
     private final AtomicReference<ECKey> cachedSigningKey = new AtomicReference<>();
     private final AtomicReference<JwtDecoder> cachedJwtDecoder = new AtomicReference<>();
+
+    @Autowired
+    public RestoreSessionJwtService(
+            RestoreSigningKeyRepository signingKeyRepository,
+            PorturlProperties properties,
+            @Nullable PlatformTransactionManager transactionManager
+    ) {
+        this.signingKeyRepository = signingKeyRepository;
+        this.properties = properties;
+        if (transactionManager != null) {
+            TransactionTemplate template = new TransactionTemplate(transactionManager);
+            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.requiresNewTransactionTemplate = template;
+        } else {
+            this.requiresNewTransactionTemplate = null;
+        }
+    }
 
     public RestoreSessionJwtService(
             RestoreSigningKeyRepository signingKeyRepository,
             PorturlProperties properties
     ) {
-        this.signingKeyRepository = signingKeyRepository;
-        this.properties = properties;
+        this(signingKeyRepository, properties, null);
     }
 
     public String mintAccessToken(User user, List<String> authorities) {
@@ -159,8 +182,12 @@ public class RestoreSessionJwtService {
                 return existing;
             }
             try {
-                RestoreSigningKey stored = signingKeyRepository.findById(RestoreSigningKey.SINGLETON_ID)
-                        .orElseGet(this::generateAndPersistKey);
+                RestoreSigningKey stored = requiresNewTransactionTemplate != null
+                        ? requiresNewTransactionTemplate.execute(_ -> loadOrCreateSigningKeyEntity())
+                        : loadOrCreateSigningKeyEntity();
+                if (stored == null) {
+                    throw new IllegalStateException("Signing key transaction returned null");
+                }
                 ECKey parsed = ECKey.parse(stored.getJwkJson());
                 cachedSigningKey.set(parsed);
                 return parsed;
@@ -168,6 +195,11 @@ public class RestoreSessionJwtService {
                 throw new IllegalStateException("Failed to load or create restore signing key", e);
             }
         }
+    }
+
+    private RestoreSigningKey loadOrCreateSigningKeyEntity() {
+        return signingKeyRepository.findById(RestoreSigningKey.SINGLETON_ID)
+                .orElseGet(this::generateAndPersistKey);
     }
 
     private RestoreSigningKey generateAndPersistKey() {
