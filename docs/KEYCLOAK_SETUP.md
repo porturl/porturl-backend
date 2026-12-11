@@ -118,7 +118,26 @@ porturl:
       realm: master
       client-id: porturl-cross-realm-client
       client-secret: <SECRET>
+    password-setup-email:
+      enabled: true                 # PORTURL_KEYCLOAK_PASSWORD_SETUP_EMAIL_ENABLED
+      client-id: porturl-web        # optional, PORTURL_KEYCLOAK_PASSWORD_SETUP_EMAIL_CLIENT_ID
+      redirect-uri: https://porturl.example.com  # optional, requires client-id
+      lifespan: 86400               # optional, seconds; defaults to the realm's admin action lifespan
 ```
+
+### Password Setup Email for New Users
+
+When an admin creates a user in PortUrl and an email address is provided, the backend creates the user in Keycloak with the `UPDATE_PASSWORD` required action and asks Keycloak to send an **"Update Your Account"** email (`execute-actions-email`). The user follows the link to choose their own password.
+
+Requirements:
+1.  In the **PortUrl Realm** -> **Realm Settings** -> **Email**, configure an SMTP server and a **From** address. Without this, Keycloak cannot send the email.
+2.  The management client needs the `manage-users` permission (already included in `realm-admin`, see Step 1.1).
+3.  If `redirect-uri` is set, it must be a valid redirect URI of the configured `client-id`.
+
+Notes:
+*   Users created without an email address do not receive an email; set a password for them in the Keycloak admin console.
+*   If sending fails (e.g. SMTP misconfigured), the user is still created and a warning is logged. The email can be re-sent from the Keycloak admin console (**Users** -> user -> **Credentials** -> **Credential reset**).
+*   Users that already existed in Keycloak (e.g. brokered users) are linked without receiving an email.
 
 ---
 

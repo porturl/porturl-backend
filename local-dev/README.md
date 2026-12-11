@@ -31,6 +31,9 @@ This directory contains the full Docker Compose stack required for local develop
 ### Automatic Realm Import
 Place any realm export JSON files in the `keycloak-import/` directory. They will be automatically imported when the Keycloak container starts. Note that `restart-dev.sh` wipes the database, so your JSON files are the source of truth.
 
+### Emails (Mailpit)
+The `porturl-local` realm sends emails via the bundled Mailpit SMTP server. Password setup emails for users created in PortUrl can be viewed at [http://localhost:8025](http://localhost:8025).
+
 ## Running the Backend
 
 To point the backend to this local Keycloak instance, run with the `LOCALDEV` profile.

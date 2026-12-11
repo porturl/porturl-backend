@@ -41,6 +41,16 @@ services:
     depends_on:
       keycloak-db:
         condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  # Mailpit (catches emails sent by Keycloak, e.g. password setup links)
+  mailpit:
+    image: docker.io/axllent/mailpit:latest
+    container_name: mailpit
+    ports:
+      - "8025:8025" # Web UI
+      - "1025:1025" # SMTP
 
   # Grafana Alloy (Observability)
   alloy:

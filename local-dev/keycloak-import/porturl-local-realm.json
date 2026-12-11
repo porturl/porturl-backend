@@ -8,6 +8,15 @@
   "offlineSessionMaxLifespan": 15552000,
   "revokeRefreshToken": true,
   "refreshTokenMaxReuse": 1,
+  "smtpServer": {
+    "host": "mailpit",
+    "port": "1025",
+    "from": "no-reply@porturl.local",
+    "fromDisplayName": "PortUrl",
+    "auth": "false",
+    "ssl": "false",
+    "starttls": "false"
+  },
   "roles": {
     "realm": [
       {

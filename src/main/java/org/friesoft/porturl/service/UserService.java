@@ -52,6 +52,7 @@ public class UserService {
 
     private static final Set<String> INTERNAL_ROLES = Set.of("uma_authorization", "offline_access", "FACTOR_BEARER");
     private static final Pattern REALM_FROM_ISSUER_PATTERN = Pattern.compile("/realms/([^/?#]+)");
+    static final String UPDATE_PASSWORD_ACTION = "UPDATE_PASSWORD";
 
     public UserService(UserRepository userRepository,
                        ApplicationRepository applicationRepository,
@@ -215,7 +216,13 @@ public class UserService {
         kcUser.setLastName(lastName);
         kcUser.setEnabled(true);
         kcUser.setEmailVerified(email != null);
+        boolean sendPasswordSetupEmail = shouldSendPasswordSetupEmail(email);
+        if (sendPasswordSetupEmail) {
+            // Ensure the user is forced to choose a password even if the email link expires
+            kcUser.setRequiredActions(new ArrayList<>(List.of(UPDATE_PASSWORD_ACTION)));
+        }
 
+        boolean createdInKeycloak = false;
         try (Response response = keycloakAdminClient.realm(realm).users().create(kcUser)) {
             if (response.getStatus() != 201) {
                 if (response.getStatus() == 409) {
@@ -235,7 +242,13 @@ public class UserService {
                 // Get the created user's ID from the Location header
                 String userId = response.getLocation().getPath().replaceAll(".*/([^/]+)$", "$1");
                 kcUser = keycloakAdminClient.realm(realm).users().get(userId).toRepresentation();
+                createdInKeycloak = true;
             }
+        }
+
+        // Only newly created users get the email; pre-existing Keycloak accounts keep their credentials
+        if (createdInKeycloak && sendPasswordSetupEmail) {
+            sendPasswordSetupEmail(realm, kcUser.getId(), username);
         }
 
         // 2. Create in local DB
@@ -247,6 +260,51 @@ public class UserService {
         user.setProviderUserId(kcUser.getId());
         user.setImage(image);
         return userRepository.save(user);
+    }
+
+    private boolean shouldSendPasswordSetupEmail(String email) {
+        PorturlProperties.Keycloak.PasswordSetupEmail config = properties.getKeycloak().getPasswordSetupEmail();
+        if (config == null || !config.isEnabled()) {
+            return false;
+        }
+        if (email == null) {
+            log.info("New user has no email address; skipping Keycloak password setup email");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Asks Keycloak to email the user a link to set their password (UPDATE_PASSWORD action).
+     * Failures (e.g. SMTP not configured for the realm) are logged but do not abort user creation;
+     * the email can be re-sent from the Keycloak admin console.
+     */
+    private void sendPasswordSetupEmail(String realm, String kcUserId, String username) {
+        PorturlProperties.Keycloak.PasswordSetupEmail config = properties.getKeycloak().getPasswordSetupEmail();
+        String clientId = normalizeBlank(config.getClientId());
+        String redirectUri = normalizeBlank(config.getRedirectUri());
+        if (redirectUri != null && clientId == null) {
+            log.warn("porturl.keycloak.password-setup-email.redirect-uri is set without a client-id; ignoring redirect");
+            redirectUri = null;
+        }
+        try {
+            keycloakAdminClient.realm(realm).users().get(kcUserId)
+                    .executeActionsEmail(clientId, redirectUri, config.getLifespan(), List.of(UPDATE_PASSWORD_ACTION));
+            log.info("Sent Keycloak password setup email to new user '{}'", username);
+        } catch (WebApplicationException e) {
+            String details = null;
+            try {
+                details = e.getResponse() != null ? e.getResponse().readEntity(String.class) : null;
+            } catch (Exception ignored) {
+                // Response body is only used for logging
+            }
+            log.warn("Failed to send Keycloak password setup email to user '{}' (status {}): {}. "
+                            + "Check the SMTP settings of realm '{}'.",
+                    username, e.getResponse() != null ? e.getResponse().getStatus() : "n/a",
+                    details != null ? details : e.getMessage(), realm);
+        } catch (RuntimeException e) {
+            log.warn("Failed to send Keycloak password setup email to user '{}': {}", username, e.getMessage());
+        }
     }
 
     public User update(Long id, org.friesoft.porturl.dto.User userDto) {

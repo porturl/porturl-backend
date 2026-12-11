@@ -39,6 +39,11 @@ porturl:
       realm: ${PORTURL_KEYCLOAK_CROSSREALM_REALM:}
       client-id: ${PORTURL_KEYCLOAK_CROSSREALM_CLIENT_ID:}
       client-secret: ${PORTURL_KEYCLOAK_CROSSREALM_CLIENT_SECRET:}
+    password-setup-email:
+      enabled: ${PORTURL_KEYCLOAK_PASSWORD_SETUP_EMAIL_ENABLED:true}
+      client-id: ${PORTURL_KEYCLOAK_PASSWORD_SETUP_EMAIL_CLIENT_ID:}
+      redirect-uri: ${PORTURL_KEYCLOAK_PASSWORD_SETUP_EMAIL_REDIRECT_URI:}
+      lifespan: ${PORTURL_KEYCLOAK_PASSWORD_SETUP_EMAIL_LIFESPAN:}
 info:
   auth:
     issuer-uri: "${spring.security.oauth2.resourceserver.jwt.issuer-uri}"
