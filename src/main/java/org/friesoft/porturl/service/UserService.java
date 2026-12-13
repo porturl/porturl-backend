@@ -23,6 +23,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
@@ -36,6 +38,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -49,10 +52,25 @@ public class UserService {
     private final Keycloak keycloakAdminClient;
     private final Keycloak masterKeycloakAdminClient;
     private final PorturlProperties properties;
+    private final ReentrantLock[] userSyncLocks = createLockStripe();
 
     private static final Set<String> INTERNAL_ROLES = Set.of("uma_authorization", "offline_access", "FACTOR_BEARER");
     private static final Pattern REALM_FROM_ISSUER_PATTERN = Pattern.compile("/realms/([^/?#]+)");
+    private static final int MAX_EMAIL_LENGTH = 254;
+    private static final int MAX_LOCAL_PART_LENGTH = 64;
     static final String UPDATE_PASSWORD_ACTION = "UPDATE_PASSWORD";
+
+    private static ReentrantLock[] createLockStripe() {
+        ReentrantLock[] locks = new ReentrantLock[64];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new ReentrantLock();
+        }
+        return locks;
+    }
+
+    private ReentrantLock lockForUser(Long id) {
+        return userSyncLocks[Math.floorMod(Objects.hashCode(id), userSyncLocks.length)];
+    }
 
     public UserService(UserRepository userRepository,
                        ApplicationRepository applicationRepository,
@@ -201,6 +219,10 @@ public class UserService {
     }
 
     public User save(org.friesoft.porturl.dto.User userDto) {
+        return save(userDto, true);
+    }
+
+    public User save(org.friesoft.porturl.dto.User userDto, boolean allowPasswordSetupEmail) {
         String realm = getRealm();
         String username = normalizeBlank(userDto.getUsername());
         String email = normalizeBlank(userDto.getEmail());
@@ -216,7 +238,7 @@ public class UserService {
         kcUser.setLastName(lastName);
         kcUser.setEnabled(true);
         kcUser.setEmailVerified(email != null);
-        boolean sendPasswordSetupEmail = shouldSendPasswordSetupEmail(email);
+        boolean sendPasswordSetupEmail = allowPasswordSetupEmail && shouldSendPasswordSetupEmail(email);
         if (sendPasswordSetupEmail) {
             // Ensure the user is forced to choose a password even if the email link expires
             kcUser.setRequiredActions(new ArrayList<>(List.of(UPDATE_PASSWORD_ACTION)));
@@ -246,7 +268,7 @@ public class UserService {
             }
         }
 
-        // 2. Create in local DB before sending the setup email so a DB failure does not emit an email
+        // 2. Create in local DB before scheduling the setup email so a DB failure or rollback does not emit an email
         User user = new User();
         user.setUsername(username);
         user.setEmail(email);
@@ -258,10 +280,23 @@ public class UserService {
 
         // Only newly created users get the email; pre-existing Keycloak accounts keep their credentials
         if (createdInKeycloak && sendPasswordSetupEmail) {
-            sendPasswordSetupEmail(realm, kcUser.getId(), username);
+            dispatchPasswordSetupEmailAfterCommit(realm, kcUser.getId(), username);
         }
 
         return savedUser;
+    }
+
+    private void dispatchPasswordSetupEmailAfterCommit(String realm, String kcUserId, String username) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    sendPasswordSetupEmail(realm, kcUserId, username);
+                }
+            });
+        } else {
+            sendPasswordSetupEmail(realm, kcUserId, username);
+        }
     }
 
     private boolean shouldSendPasswordSetupEmail(String email) {
@@ -313,51 +348,54 @@ public class UserService {
      * errors are reported to the caller and this works regardless of the {@code enabled} flag.
      */
     public void sendPasswordEmail(Long id) {
-        User user = findById(id);
-        String localEmail = normalizeBlank(user.getEmail());
-        if (localEmail == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "User has no email address");
-        }
-        String kcUserId = normalizeBlank(user.getProviderUserId());
-        if (kcUserId == null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "User is not linked to a Keycloak account");
-        }
-        String realm = getRealm();
+        ReentrantLock lock = lockForUser(id);
+        lock.lock();
         try {
-            UserResource userResource = keycloakAdminClient.realm(realm).users().get(kcUserId);
-            UserRepresentation kcUser = userResource.toRepresentation();
-            if (kcUser == null) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in Keycloak");
+            User user = findById(id);
+            String localEmail = normalizeBlank(user.getEmail());
+            if (localEmail == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "User has no email address");
             }
-            String kcEmail = normalizeBlank(kcUser.getEmail());
-            if (kcEmail == null || !localEmail.equalsIgnoreCase(kcEmail)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT,
-                        "Keycloak user email does not match PortUrl user email; save the user's email again before sending");
+            String kcUserId = normalizeBlank(user.getProviderUserId());
+            if (kcUserId == null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "User is not linked to a Keycloak account");
             }
-            executePasswordEmail(userResource);
-            log.info("Sent Keycloak password email to user '{}'", user.getUsername());
-        } catch (WebApplicationException e) {
-            int status = e.getResponse() != null ? e.getResponse().getStatus() : 502;
-            String detail = extractKeycloakError(e);
-            log.error("Failed to send Keycloak password email to user '{}'. Status: {}, Detail: {}",
-                    user.getUsername(), status, detail, e);
-            if (status == 404) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in Keycloak", e);
+            String realm = getRealm();
+            try {
+                UserResource userResource = keycloakAdminClient.realm(realm).users().get(kcUserId);
+                UserRepresentation kcUser = userResource.toRepresentation();
+                if (kcUser == null) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in Keycloak");
+                }
+                String kcEmail = normalizeBlank(kcUser.getEmail());
+                if (kcEmail == null || !localEmail.equalsIgnoreCase(kcEmail)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "Keycloak user email does not match PortUrl user email; align the email in Keycloak and PortUrl before retrying");
+                }
+                executePasswordEmail(userResource);
+                log.info("Sent Keycloak password email to user '{}'", user.getUsername());
+            } catch (WebApplicationException e) {
+                int status = e.getResponse() != null ? e.getResponse().getStatus() : 502;
+                String detail = extractKeycloakError(e);
+                log.error("Failed to send Keycloak password email to user '{}'. Status: {}, Detail: {}",
+                        user.getUsername(), status, detail, e);
+                if (status == 404) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in Keycloak", e);
+                }
+                if (status == 400) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "Keycloak rejected the email request" + (detail != null ? ": " + detail : ""), e);
+                }
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                        "Keycloak could not send the email. Check the SMTP settings of realm '" + realm + "'.", e);
+            } catch (jakarta.ws.rs.ProcessingException e) {
+                log.error("Could not reach Keycloak to send password email to user '{}'", user.getUsername(), e);
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Could not reach Keycloak", e);
             }
-            if (status == 400) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Keycloak rejected the email request" + (detail != null ? ": " + detail : ""), e);
-            }
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    "Keycloak could not send the email. Check the SMTP settings of realm '" + realm + "'.", e);
-        } catch (jakarta.ws.rs.ProcessingException e) {
-            log.error("Could not reach Keycloak to send password email to user '{}'", user.getUsername(), e);
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Could not reach Keycloak", e);
+        } finally {
+            lock.unlock();
         }
     }
-
-    private static final Pattern EMAIL_PATTERN = Pattern.compile(
-            "^(?:\"(?:[^\"\\\\\\r\\n]|\\\\.)+\"|[^\\s@\"]+)@[^\\s@]+\\.[^\\s@]+$");
 
     /**
      * Validates that a (non-blank, syntactically valid) email address is present. Used by the admin
@@ -368,66 +406,139 @@ public class UserService {
         if (normalized == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Email is required");
         }
-        if (!EMAIL_PATTERN.matcher(normalized).matches()) {
+        if (!isValidEmail(normalized)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid email address");
         }
     }
 
+    private static boolean isValidEmail(String email) {
+        if (email.length() > MAX_EMAIL_LENGTH) {
+            return false;
+        }
+        int atIndex = email.lastIndexOf('@');
+        if (atIndex <= 0 || atIndex > MAX_LOCAL_PART_LENGTH || atIndex == email.length() - 1) {
+            return false;
+        }
+        String local = email.substring(0, atIndex);
+        String domain = email.substring(atIndex + 1);
+        return isValidLocalPart(local) && isValidDomain(domain);
+    }
+
+    private static boolean isValidLocalPart(String local) {
+        if (local.startsWith("\"")) {
+            if (local.length() < 3 || !local.endsWith("\"")) {
+                return false;
+            }
+            for (int i = 1; i < local.length() - 1; i++) {
+                char c = local.charAt(i);
+                if (c < 0x20 || c == 0x7F) {
+                    return false;
+                }
+                if (c == '\\') {
+                    if (i + 1 >= local.length() - 1) {
+                        return false;
+                    }
+                    char escaped = local.charAt(++i);
+                    if (escaped < 0x20 || escaped == 0x7F) {
+                        return false;
+                    }
+                } else if (c == '"') {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (int i = 0; i < local.length(); i++) {
+            char c = local.charAt(i);
+            if (c <= 0x20 || c == 0x7F || c == '@' || c == '"') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isValidDomain(String domain) {
+        int dotIndex = domain.indexOf('.');
+        if (dotIndex <= 0 || dotIndex == domain.length() - 1 || domain.endsWith(".")) {
+            return false;
+        }
+        for (int i = 0; i < domain.length(); i++) {
+            char c = domain.charAt(i);
+            if (c <= 0x20 || c == 0x7F || c == '@') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public User update(Long id, org.friesoft.porturl.dto.User userDto) {
-        User user = findById(id);
+        ReentrantLock lock = lockForUser(id);
+        lock.lock();
+        try {
+            User user = findById(id);
 
-        String previousUsername = user.getUsername();
-        String previousEmail = user.getEmail();
-        String previousFirstName = user.getFirstName();
-        String previousLastName = user.getLastName();
+            String previousUsername = user.getUsername();
+            String previousEmail = user.getEmail();
+            String previousFirstName = user.getFirstName();
+            String previousLastName = user.getLastName();
 
-        String newUsername = userDto.getUsername() != null ? normalizeBlank(userDto.getUsername()) : previousUsername;
-        if (newUsername == null || newUsername.length() < 3) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Username must be at least 3 characters");
+            String newUsername = userDto.getUsername() != null ? normalizeBlank(userDto.getUsername()) : previousUsername;
+            if (newUsername == null || newUsername.length() < 3) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Username must be at least 3 characters");
+            }
+            String newEmail = normalizeBlank(userDto.getEmail());
+            String newFirstName = normalizeBlank(userDto.getFirstName());
+            String newLastName = normalizeBlank(userDto.getLastName());
+            String newImage = normalizeBlank(userDto.getImage());
+
+            String existingProviderUserId = normalizeBlank(user.getProviderUserId());
+            String requestedProviderUserId = normalizeBlank(userDto.getProviderUserId());
+            if (existingProviderUserId != null && requestedProviderUserId != null
+                    && !existingProviderUserId.equals(requestedProviderUserId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provider user ID cannot be reassigned");
+            }
+
+            if (!Objects.equals(previousUsername, newUsername)) {
+                userRepository.findByUsername(newUsername)
+                        .filter(existing -> !Objects.equals(existing.getId(), id))
+                        .ifPresent(existing -> {
+                            throw new ResponseStatusException(HttpStatus.CONFLICT, "Username already exists");
+                        });
+            }
+            if (newEmail != null && !Objects.equals(previousEmail, newEmail)) {
+                userRepository.findByEmail(newEmail)
+                        .filter(existing -> !Objects.equals(existing.getId(), id))
+                        .ifPresent(existing -> {
+                            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already exists");
+                        });
+            }
+
+            user.setUsername(newUsername);
+            user.setEmail(newEmail);
+            user.setFirstName(newFirstName);
+            user.setLastName(newLastName);
+            if (existingProviderUserId == null && requestedProviderUserId != null) {
+                user.setProviderUserId(requestedProviderUserId);
+            }
+            // Profile picture is stored in PortUrl only, never synced to Keycloak
+            user.setImage(newImage);
+
+            boolean emailChanged = !Objects.equals(previousEmail, newEmail);
+            boolean keycloakFieldsChanged = !Objects.equals(previousUsername, newUsername)
+                    || emailChanged
+                    || !Objects.equals(previousFirstName, newFirstName)
+                    || !Objects.equals(previousLastName, newLastName);
+
+            User savedUser = userRepository.save(user);
+
+            if (keycloakFieldsChanged) {
+                syncUserAttributesToKeycloak(savedUser, previousUsername, emailChanged);
+            }
+
+            return savedUser;
+        } finally {
+            lock.unlock();
         }
-        String newEmail = normalizeBlank(userDto.getEmail());
-        String newFirstName = normalizeBlank(userDto.getFirstName());
-        String newLastName = normalizeBlank(userDto.getLastName());
-        String newImage = normalizeBlank(userDto.getImage());
-
-        if (!Objects.equals(previousUsername, newUsername)) {
-            userRepository.findByUsername(newUsername)
-                    .filter(existing -> !Objects.equals(existing.getId(), id))
-                    .ifPresent(existing -> {
-                        throw new ResponseStatusException(HttpStatus.CONFLICT, "Username already exists");
-                    });
-        }
-        if (newEmail != null && !Objects.equals(previousEmail, newEmail)) {
-            userRepository.findByEmail(newEmail)
-                    .filter(existing -> !Objects.equals(existing.getId(), id))
-                    .ifPresent(existing -> {
-                        throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already exists");
-                    });
-        }
-
-        user.setUsername(newUsername);
-        user.setEmail(newEmail);
-        user.setFirstName(newFirstName);
-        user.setLastName(newLastName);
-        if (userDto.getProviderUserId() != null) {
-            user.setProviderUserId(userDto.getProviderUserId());
-        }
-        // Profile picture is stored in PortUrl only, never synced to Keycloak
-        user.setImage(newImage);
-
-        boolean emailChanged = !Objects.equals(previousEmail, newEmail);
-        boolean keycloakFieldsChanged = !Objects.equals(previousUsername, newUsername)
-                || emailChanged
-                || !Objects.equals(previousFirstName, newFirstName)
-                || !Objects.equals(previousLastName, newLastName);
-
-        User savedUser = userRepository.save(user);
-
-        if (keycloakFieldsChanged) {
-            syncUserAttributesToKeycloak(savedUser, previousUsername, emailChanged);
-        }
-
-        return savedUser;
     }
 
     private record RealmUserRollback(String realm, String kcUserId, UserRepresentation previousState) {

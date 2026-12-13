@@ -445,14 +445,97 @@ class UserServiceTest {
     }
 
     @Test
+    void save_defersPasswordSetupEmailUntilTransactionCommits() {
+        enablePasswordSetupEmail();
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User()
+                .username("txuser")
+                .email("tx@example.com");
+
+        RealmResource realmResource = mock(RealmResource.class);
+        UsersResource usersResource = mock(UsersResource.class);
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(realmResource);
+        when(realmResource.users()).thenReturn(usersResource);
+        org.keycloak.admin.client.resource.UserResource userResource = mockSuccessfulKeycloakCreate(usersResource);
+        when(userRepository.save(any(User.class))).thenAnswer(i -> i.getArguments()[0]);
+
+        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+        org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            userService.save(dto);
+            // Not sent before commit
+            verify(userResource, never()).executeActionsEmail(any(), any(), any(), any());
+
+            // Sent once transaction commits
+            org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(org.springframework.transaction.support.TransactionSynchronization::afterCommit);
+            verify(userResource).executeActionsEmail(any(), any(), any(), eq(List.of("UPDATE_PASSWORD")));
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
+    }
+
+    @Test
+    void save_skipsPasswordSetupEmailWhenDisallowedByCaller() {
+        enablePasswordSetupEmail();
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User()
+                .username("imported")
+                .email("imported@example.com");
+
+        RealmResource realmResource = mock(RealmResource.class);
+        UsersResource usersResource = mock(UsersResource.class);
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(realmResource);
+        when(realmResource.users()).thenReturn(usersResource);
+        org.keycloak.admin.client.resource.UserResource userResource = mockSuccessfulKeycloakCreate(usersResource);
+        when(userRepository.save(any(User.class))).thenAnswer(i -> i.getArguments()[0]);
+
+        userService.save(dto, false);
+
+        verify(userResource, never()).executeActionsEmail(any(), any(), any(), any());
+    }
+
+    @Test
+    void update_rejectsReassigningProviderUserId() {
+        User existing = new User();
+        existing.setId(1L);
+        existing.setUsername("alice");
+        existing.setEmail("alice@example.com");
+        existing.setProviderUserId("kc-original");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(existing));
+
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User()
+                .username("alice")
+                .email("alice@example.com")
+                .providerUserId("kc-other");
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> userService.update(1L, dto));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
     void requireValidEmail_validatesPresenceAndFormat() {
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail(null));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("  "));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("foo"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@example"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@.example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@example.com."));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@exam ple.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice smith@example.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"\"@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"unterminated@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"a\"b\"@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"a\\@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"a\u0000b\"@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"a\\\u0000\"@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"" + "a".repeat(50000) + "\"@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("a".repeat(65) + "@example.com"));
         assertDoesNotThrow(() -> UserService.requireValidEmail(" alice@example.com "));
         assertDoesNotThrow(() -> UserService.requireValidEmail("\"alice smith\"@example.com"));
+        assertDoesNotThrow(() -> UserService.requireValidEmail("\"alice \\\"the\\\" smith\"@example.com"));
     }
 
     @Test

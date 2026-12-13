@@ -321,7 +321,7 @@ class AdminServiceTest {
         adminService.syncData(data, creator);
         assertFalse(adminService.isSyncing());
 
-        verify(userService).save(u1);
+        verify(userService).save(u1, false);
         verify(userService).update(2L, u2);
         verify(userService).delete(3L);
     }

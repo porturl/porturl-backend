@@ -420,7 +420,7 @@ public class AdminService {
 
                     existingUser.ifPresentOrElse(
                         user -> userService.update(user.getId(), userDto),
-                        () -> userService.save(userDto)
+                        () -> userService.save(userDto, false)
                     );
                 }
             }
