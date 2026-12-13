@@ -145,17 +145,30 @@ public class UserController extends BaseController implements UserApi {
     @PreAuthorize("hasAuthority('ROLE_ADMIN')")
     @Transactional
     public ResponseEntity<Void> deleteUser(Long id) {
-        boolean isAdmin = userService.getUserRoles(id).stream()
-                .anyMatch(r -> r.equalsIgnoreCase("admin") || r.equalsIgnoreCase("role_admin")
-                        || r.startsWith("ROLE_ADMIN"));
-
-        if (isAdmin) {
+        if (isAdminUser(id)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Admin users cannot be deleted");
         }
 
         userService.delete(id);
         adminService.exportToFile();
         return ResponseEntity.noContent().build();
+    }
+
+    private boolean isAdminUser(Long id) {
+        try {
+            return userService.getUserRoles(id).stream()
+                    .anyMatch(r -> r.equalsIgnoreCase("admin") || r.equalsIgnoreCase("role_admin")
+                            || r.startsWith("ROLE_ADMIN"));
+        } catch (jakarta.ws.rs.WebApplicationException e) {
+            if (e.getResponse() != null && e.getResponse().getStatus() == 404) {
+                return false;
+            }
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Failed to verify user roles in Keycloak", e);
+        } catch (jakarta.ws.rs.ProcessingException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Failed to verify user roles in Keycloak", e);
+        }
     }
 
     @Override

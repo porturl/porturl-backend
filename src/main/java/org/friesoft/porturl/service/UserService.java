@@ -312,6 +312,10 @@ public class UserService {
     }
 
     private boolean shouldSendPasswordSetupEmail(String email) {
+        if (!properties.getSecurity().isEnabled()) {
+            log.info("PortUrl security is disabled; skipping automatic Keycloak password setup email");
+            return false;
+        }
         PorturlProperties.Keycloak.PasswordSetupEmail config = properties.getKeycloak().getPasswordSetupEmail();
         if (config == null || !config.isEnabled()) {
             return false;

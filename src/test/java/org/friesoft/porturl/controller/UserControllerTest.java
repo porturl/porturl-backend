@@ -243,6 +243,29 @@ class UserControllerTest {
     }
 
     @Test
+    void deleteUser_missingInKeycloak_proceedsWithLocalDelete() throws Exception {
+        when(userService.getUserRoles(1L)).thenThrow(new jakarta.ws.rs.NotFoundException("Missing"));
+
+        mockMvc.perform(delete("/api/users/1")
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .andExpect(status().isNoContent());
+
+        verify(userService).delete(1L);
+        verify(adminService).exportToFile();
+    }
+
+    @Test
+    void deleteUser_keycloakRoleLookupFails_returnsBadGateway() throws Exception {
+        when(userService.getUserRoles(1L)).thenThrow(new jakarta.ws.rs.InternalServerErrorException("KC down"));
+
+        mockMvc.perform(delete("/api/users/1")
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .andExpect(status().isBadGateway());
+
+        verify(userService, never()).delete(any());
+    }
+
+    @Test
     void getUserRoles_success() throws Exception {
         when(userService.getUserRoles(1L)).thenReturn(List.of("ROLE_USER"));
 

@@ -553,6 +553,27 @@ class UserServiceTest {
     }
 
     @Test
+    void save_skipsPasswordSetupEmailWhenSecurityDisabled() {
+        enablePasswordSetupEmail();
+        when(properties.getSecurity().isEnabled()).thenReturn(false);
+
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User()
+                .username("newuser")
+                .email("new@example.com");
+
+        RealmResource realmResource = mock(RealmResource.class);
+        UsersResource usersResource = mock(UsersResource.class);
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(realmResource);
+        when(realmResource.users()).thenReturn(usersResource);
+        org.keycloak.admin.client.resource.UserResource userResource = mockSuccessfulKeycloakCreate(usersResource);
+        when(userRepository.save(any(User.class))).thenAnswer(i -> i.getArguments()[0]);
+
+        userService.save(dto);
+
+        verify(userResource, never()).executeActionsEmail(any(), any(), any(), any());
+    }
+
+    @Test
     void update_rejectsBindingProviderUserIdWhenUnlinked() {
         User existing = new User();
         existing.setId(1L);

@@ -352,6 +352,32 @@ class AdminServiceTest {
     }
 
     @Test
+    void syncData_deletesMissingKeycloakUserAndIsolatesOtherDeletionFailures() {
+        ExportData data = new ExportData();
+        data.setUsers(List.of());
+
+        User missingInKc = new User();
+        missingInKc.setId(10L);
+        missingInKc.setUsername("gone-in-kc");
+
+        User failingDelete = new User();
+        failingDelete.setId(11L);
+        failingDelete.setUsername("kc-error-user");
+
+        when(categoryRepository.findByOwnerIsNullOrderBySortOrderAscIdAsc()).thenReturn(List.of());
+        when(applicationRepository.findAll()).thenReturn(List.of());
+        when(userRepository.findAll()).thenReturn(List.of(missingInKc, failingDelete));
+
+        when(userService.getUserRoles(10L)).thenThrow(new jakarta.ws.rs.NotFoundException("Not found"));
+        when(userService.getUserRoles(11L)).thenThrow(new jakarta.ws.rs.InternalServerErrorException("KC down"));
+
+        assertDoesNotThrow(() -> adminService.syncData(data, null));
+
+        verify(userService).delete(10L);
+        verify(userService, never()).delete(11L);
+    }
+
+    @Test
     void importData_success() {
         Jwt jwt = mock(Jwt.class);
         when(jwt.getSubject()).thenReturn("prov-id");
