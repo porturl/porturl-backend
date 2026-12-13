@@ -419,7 +419,7 @@ public class AdminService {
                     }
 
                     existingUser.ifPresentOrElse(
-                        user -> userService.update(user.getId(), userDto),
+                        user -> userService.update(user.getId(), withResolvedProviderUserId(userDto, user)),
                         () -> userService.save(userDto, false)
                     );
                 }
@@ -450,6 +450,23 @@ public class AdminService {
         } finally {
             this.isSyncing = false;
         }
+    }
+
+    private org.friesoft.porturl.dto.User withResolvedProviderUserId(
+            org.friesoft.porturl.dto.User source, User existing) {
+        String resolved = UserService.normalizeBlank(existing.getProviderUserId());
+        if (resolved == null || resolved.equals(UserService.normalizeBlank(source.getProviderUserId()))) {
+            return source;
+        }
+        org.friesoft.porturl.dto.User copy = new org.friesoft.porturl.dto.User();
+        copy.setId(source.getId());
+        copy.setUsername(source.getUsername());
+        copy.setEmail(source.getEmail());
+        copy.setFirstName(source.getFirstName());
+        copy.setLastName(source.getLastName());
+        copy.setProviderUserId(resolved);
+        copy.setImage(source.getImage());
+        return copy;
     }
 
     private BrandingExport mapBrandingToExport(BrandingSettings settings) {

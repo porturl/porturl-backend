@@ -327,6 +327,31 @@ class AdminServiceTest {
     }
 
     @Test
+    void syncData_preservesResolvedProviderUserIdWhenMatchedByUsername() {
+        ExportData data = new ExportData();
+        org.friesoft.porturl.dto.User yamlUser = new org.friesoft.porturl.dto.User();
+        yamlUser.setUsername("alice");
+        yamlUser.setEmail("alice@example.com");
+        yamlUser.setProviderUserId("stale-yaml-id");
+        data.setUsers(List.of(yamlUser));
+
+        User existing = new User();
+        existing.setId(5L);
+        existing.setUsername("alice");
+        existing.setProviderUserId("resolved-kc-id");
+
+        when(categoryRepository.findByOwnerIsNullOrderBySortOrderAscIdAsc()).thenReturn(List.of());
+        when(applicationRepository.findAll()).thenReturn(List.of());
+        when(userRepository.findAll()).thenReturn(List.of(existing));
+        when(userRepository.findByProviderUserId("stale-yaml-id")).thenReturn(Optional.empty());
+        when(userRepository.findByUsername("alice")).thenReturn(Optional.of(existing));
+
+        adminService.syncData(data, null);
+
+        verify(userService).update(eq(5L), argThat(dto -> "resolved-kc-id".equals(dto.getProviderUserId())));
+    }
+
+    @Test
     void importData_success() {
         Jwt jwt = mock(Jwt.class);
         when(jwt.getSubject()).thenReturn("prov-id");

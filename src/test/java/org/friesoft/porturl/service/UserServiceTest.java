@@ -154,13 +154,18 @@ class UserServiceTest {
         jakarta.ws.rs.core.Response response = mock(jakarta.ws.rs.core.Response.class);
         when(response.getStatus()).thenReturn(201);
         when(response.getLocation()).thenReturn(URI.create("http://keycloak/users/uuid-123"));
-        when(usersResource.create(any(UserRepresentation.class))).thenReturn(response);
+
+        UserRepresentation kcUser = new UserRepresentation();
+        kcUser.setId("uuid-123");
+        when(usersResource.create(any(UserRepresentation.class))).thenAnswer(inv -> {
+            UserRepresentation submitted = inv.getArgument(0);
+            kcUser.setEmail(submitted.getEmail());
+            return response;
+        });
 
         org.keycloak.admin.client.resource.UserResource userResource = mock(
                 org.keycloak.admin.client.resource.UserResource.class);
         when(usersResource.get("uuid-123")).thenReturn(userResource);
-        UserRepresentation kcUser = new UserRepresentation();
-        kcUser.setId("uuid-123");
         when(userResource.toRepresentation()).thenReturn(kcUser);
         return userResource;
     }
@@ -514,6 +519,30 @@ class UserServiceTest {
     }
 
     @Test
+    void save_skipsPostCommitEmailWhenUserDeletedBeforeCommitCallback() {
+        enablePasswordSetupEmail();
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User()
+                .username("deleteduser")
+                .email("del@example.com");
+
+        RealmResource realmResource = mock(RealmResource.class);
+        UsersResource usersResource = mock(UsersResource.class);
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(realmResource);
+        when(realmResource.users()).thenReturn(usersResource);
+        org.keycloak.admin.client.resource.UserResource userResource = mockSuccessfulKeycloakCreate(usersResource);
+        when(userRepository.save(any(User.class))).thenAnswer(i -> {
+            User u = i.getArgument(0);
+            u.setId(42L);
+            return u;
+        });
+        when(userRepository.findById(42L)).thenReturn(Optional.empty());
+
+        userService.save(dto);
+
+        verify(userResource, never()).executeActionsEmail(any(), any(), any(), any());
+    }
+
+    @Test
     void requireValidEmail_validatesPresenceAndFormat() {
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail(null));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("  "));
@@ -523,7 +552,13 @@ class UserServiceTest {
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@example"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@.example.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@example.com."));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@example..com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail(".alice@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice.@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("al..ice@example.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@exam ple.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice@exam\u00A0ple.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice\u00A0smith@example.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("alice smith@example.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"\"@example.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"unterminated@example.com"));
@@ -533,7 +568,10 @@ class UserServiceTest {
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"a\\\u0000\"@example.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("\"" + "a".repeat(50000) + "\"@example.com"));
         assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("a".repeat(65) + "@example.com"));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("ü".repeat(33) + "@example.com"));
         assertDoesNotThrow(() -> UserService.requireValidEmail(" alice@example.com "));
+        assertDoesNotThrow(() -> UserService.requireValidEmail("alice.smith@sub.example.com"));
+        assertDoesNotThrow(() -> UserService.requireValidEmail("müller@bücher.example"));
         assertDoesNotThrow(() -> UserService.requireValidEmail("\"alice smith\"@example.com"));
         assertDoesNotThrow(() -> UserService.requireValidEmail("\"alice \\\"the\\\" smith\"@example.com"));
     }

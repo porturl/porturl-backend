@@ -27,6 +27,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -187,30 +188,37 @@ public class UserService {
         return userRepository.save(newUser);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public User updateCurrentUser(org.friesoft.porturl.dto.UserUpdateRequest request) {
         User user = getCurrentUser();
-        String previousUsername = user.getUsername();
-        String previousFirstName = user.getFirstName();
-        String previousLastName = user.getLastName();
+        ReentrantLock lock = lockForUser(user.getId());
+        lock.lock();
+        try {
+            String previousUsername = user.getUsername();
+            String previousFirstName = user.getFirstName();
+            String previousLastName = user.getLastName();
 
-        if (request.getImage() != null) {
-            user.setImage(normalizeBlank(request.getImage()));
-        }
-        if (request.getFirstName() != null) {
-            user.setFirstName(normalizeBlank(request.getFirstName()));
-        }
-        if (request.getLastName() != null) {
-            user.setLastName(normalizeBlank(request.getLastName()));
-        }
+            if (request.getImage() != null) {
+                user.setImage(normalizeBlank(request.getImage()));
+            }
+            if (request.getFirstName() != null) {
+                user.setFirstName(normalizeBlank(request.getFirstName()));
+            }
+            if (request.getLastName() != null) {
+                user.setLastName(normalizeBlank(request.getLastName()));
+            }
 
-        boolean keycloakFieldsChanged = !Objects.equals(previousFirstName, user.getFirstName())
-                || !Objects.equals(previousLastName, user.getLastName());
+            boolean keycloakFieldsChanged = !Objects.equals(previousFirstName, user.getFirstName())
+                    || !Objects.equals(previousLastName, user.getLastName());
 
-        User savedUser = userRepository.save(user);
-        if (keycloakFieldsChanged) {
-            syncUserAttributesToKeycloak(savedUser, previousUsername, false);
+            User savedUser = userRepository.save(user);
+            if (keycloakFieldsChanged) {
+                syncUserAttributesToKeycloak(savedUser, previousUsername, false);
+            }
+            return savedUser;
+        } finally {
+            lock.unlock();
         }
-        return savedUser;
     }
 
     public User findById(Long id) {
@@ -280,22 +288,23 @@ public class UserService {
 
         // Only newly created users get the email; pre-existing Keycloak accounts keep their credentials
         if (createdInKeycloak && sendPasswordSetupEmail) {
-            dispatchPasswordSetupEmailAfterCommit(realm, kcUser.getId(), username);
+            dispatchPasswordSetupEmailAfterCommit(savedUser.getId(), email, realm, kcUser.getId(), username);
         }
 
         return savedUser;
     }
 
-    private void dispatchPasswordSetupEmailAfterCommit(String realm, String kcUserId, String username) {
+    private void dispatchPasswordSetupEmailAfterCommit(
+            Long savedUserId, String expectedEmail, String realm, String kcUserId, String username) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    sendPasswordSetupEmail(realm, kcUserId, username);
+                    sendPasswordSetupEmail(savedUserId, expectedEmail, realm, kcUserId, username);
                 }
             });
         } else {
-            sendPasswordSetupEmail(realm, kcUserId, username);
+            sendPasswordSetupEmail(savedUserId, expectedEmail, realm, kcUserId, username);
         }
     }
 
@@ -313,12 +322,34 @@ public class UserService {
 
     /**
      * Asks Keycloak to email the user a link to set their password (UPDATE_PASSWORD action).
-     * Failures (e.g. SMTP not configured for the realm) are logged but do not abort user creation;
+     * Verifies the local record (when persisted with an ID) and Keycloak email still match before
+     * sending, under the per-user lock. Failures are logged without aborting user creation;
      * the email can be re-sent via {@link #sendPasswordEmail(Long)}.
      */
-    private void sendPasswordSetupEmail(String realm, String kcUserId, String username) {
+    private void sendPasswordSetupEmail(
+            Long savedUserId, String expectedEmail, String realm, String kcUserId, String username) {
+        ReentrantLock lock = lockForUser(savedUserId);
+        lock.lock();
         try {
-            executePasswordEmail(keycloakAdminClient.realm(realm).users().get(kcUserId));
+            if (savedUserId != null) {
+                Optional<User> currentLocal = userRepository.findById(savedUserId);
+                if (currentLocal.isEmpty()
+                        || !kcUserId.equals(normalizeBlank(currentLocal.get().getProviderUserId()))
+                        || !expectedEmail.equalsIgnoreCase(normalizeBlank(currentLocal.get().getEmail()))) {
+                    log.warn("Skipping Keycloak password setup email for user '{}': local user was deleted or modified before dispatch",
+                            username);
+                    return;
+                }
+            }
+            UserResource userResource = keycloakAdminClient.realm(realm).users().get(kcUserId);
+            UserRepresentation currentKc = userResource.toRepresentation();
+            String kcEmail = currentKc != null ? normalizeBlank(currentKc.getEmail()) : null;
+            if (kcEmail == null || !expectedEmail.equalsIgnoreCase(kcEmail)) {
+                log.warn("Skipping Keycloak password setup email for user '{}': Keycloak email no longer matches created email",
+                        username);
+                return;
+            }
+            executePasswordEmail(userResource);
             log.info("Sent Keycloak password setup email to new user '{}'", username);
         } catch (WebApplicationException e) {
             log.warn("Failed to send Keycloak password setup email to user '{}' (status {}): {}. "
@@ -327,6 +358,8 @@ public class UserService {
                     Optional.ofNullable(extractKeycloakError(e)).orElse(e.getMessage()), realm);
         } catch (RuntimeException e) {
             log.warn("Failed to send Keycloak password setup email to user '{}': {}", username, e.getMessage());
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -412,14 +445,17 @@ public class UserService {
     }
 
     private static boolean isValidEmail(String email) {
-        if (email.length() > MAX_EMAIL_LENGTH) {
+        if (email.getBytes(StandardCharsets.UTF_8).length > MAX_EMAIL_LENGTH) {
             return false;
         }
         int atIndex = email.lastIndexOf('@');
-        if (atIndex <= 0 || atIndex > MAX_LOCAL_PART_LENGTH || atIndex == email.length() - 1) {
+        if (atIndex <= 0 || atIndex == email.length() - 1) {
             return false;
         }
         String local = email.substring(0, atIndex);
+        if (local.getBytes(StandardCharsets.UTF_8).length > MAX_LOCAL_PART_LENGTH) {
+            return false;
+        }
         String domain = email.substring(atIndex + 1);
         return isValidLocalPart(local) && isValidDomain(domain);
     }
@@ -448,27 +484,49 @@ public class UserService {
             }
             return true;
         }
+        if (local.startsWith(".") || local.endsWith(".")) {
+            return false;
+        }
+        boolean previousDot = false;
         for (int i = 0; i < local.length(); i++) {
             char c = local.charAt(i);
-            if (c <= 0x20 || c == 0x7F || c == '@' || c == '"') {
+            if (c <= 0x20 || c == 0x7F || Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '@' || c == '"') {
                 return false;
+            }
+            if (c == '.') {
+                if (previousDot) {
+                    return false;
+                }
+                previousDot = true;
+            } else {
+                previousDot = false;
             }
         }
         return true;
     }
 
     private static boolean isValidDomain(String domain) {
-        int dotIndex = domain.indexOf('.');
-        if (dotIndex <= 0 || dotIndex == domain.length() - 1 || domain.endsWith(".")) {
+        if (domain.startsWith(".") || domain.endsWith(".")) {
             return false;
         }
+        boolean hasDot = false;
+        boolean previousDot = false;
         for (int i = 0; i < domain.length(); i++) {
             char c = domain.charAt(i);
-            if (c <= 0x20 || c == 0x7F || c == '@') {
+            if (c <= 0x20 || c == 0x7F || Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '@') {
                 return false;
             }
+            if (c == '.') {
+                if (previousDot) {
+                    return false;
+                }
+                hasDot = true;
+                previousDot = true;
+            } else {
+                previousDot = false;
+            }
         }
-        return true;
+        return hasDot;
     }
 
     public User update(Long id, org.friesoft.porturl.dto.User userDto) {
@@ -772,20 +830,26 @@ public class UserService {
     }
 
     public void delete(Long id) {
-        User user = findById(id);
+        ReentrantLock lock = lockForUser(id);
+        lock.lock();
+        try {
+            User user = findById(id);
 
-        // 1. Delete from Keycloak
-        if (user.getProviderUserId() != null) {
-            try {
-                String realm = getRealm();
-                keycloakAdminClient.realm(realm).users().get(user.getProviderUserId()).remove();
-            } catch (Exception e) {
-                log.warn("Failed to remove user '{}' from Keycloak: {}", user.getUsername(), e.getMessage());
+            // 1. Delete from Keycloak
+            if (user.getProviderUserId() != null) {
+                try {
+                    String realm = getRealm();
+                    keycloakAdminClient.realm(realm).users().get(user.getProviderUserId()).remove();
+                } catch (Exception e) {
+                    log.warn("Failed to remove user '{}' from Keycloak: {}", user.getUsername(), e.getMessage());
+                }
             }
-        }
 
-        // 2. Delete from local DB
-        userRepository.delete(user);
+            // 2. Delete from local DB
+            userRepository.delete(user);
+        } finally {
+            lock.unlock();
+        }
     }
 
     public Page<org.friesoft.porturl.dto.User> findAll(Pageable pageable, String q) {
