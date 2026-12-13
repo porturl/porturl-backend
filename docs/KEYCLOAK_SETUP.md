@@ -135,8 +135,9 @@ Requirements:
 3.  If `redirect-uri` is set, it must be a valid redirect URI of the configured `client-id`.
 
 Notes:
-*   Users created without an email address do not receive an email; set a password for them in the Keycloak admin console.
-*   If sending fails (e.g. SMTP misconfigured), the user is still created and a warning is logged. The email can be re-sent from the Keycloak admin console (**Users** -> user -> **Credentials** -> **Credential reset**).
+*   An email address is mandatory when creating or editing users through the PortUrl admin UI/API.
+*   If sending fails (e.g. SMTP misconfigured), the user is still created and a warning is logged.
+*   Admins can (re-)send the email at any time with the **Send password email** button on the user detail page (`POST /api/users/{id}/password-email`), e.g. when a user forgot their password or the first email went to a wrong address (correct the email via **Edit user** first). Unlike the automatic email, this works even when `enabled` is `false` and reports errors back to the admin.
 *   Users that already existed in Keycloak (e.g. brokered users) are linked without receiving an email.
 
 ---

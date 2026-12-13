@@ -277,6 +277,82 @@ class UserServiceTest {
     }
 
     @Test
+    void sendPasswordEmail_sendsViaKeycloak() {
+        User user = new User();
+        user.setId(1L);
+        user.setUsername("alice");
+        user.setEmail("alice@example.com");
+        user.setProviderUserId("kc-1");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        RealmResource realmResource = mock(RealmResource.class);
+        UsersResource usersResource = mock(UsersResource.class);
+        org.keycloak.admin.client.resource.UserResource userResource = mock(
+                org.keycloak.admin.client.resource.UserResource.class);
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(realmResource);
+        when(realmResource.users()).thenReturn(usersResource);
+        when(usersResource.get("kc-1")).thenReturn(userResource);
+
+        userService.sendPasswordEmail(1L);
+
+        verify(userResource).executeActionsEmail(any(), any(), any(), eq(List.of("UPDATE_PASSWORD")));
+    }
+
+    @Test
+    void sendPasswordEmail_rejectsUserWithoutEmail() {
+        User user = new User();
+        user.setId(1L);
+        user.setProviderUserId("kc-1");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> userService.sendPasswordEmail(1L));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        verifyNoInteractions(keycloakAdminClient);
+    }
+
+    @Test
+    void sendPasswordEmail_rejectsUserWithoutKeycloakLink() {
+        User user = new User();
+        user.setId(1L);
+        user.setEmail("alice@example.com");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> userService.sendPasswordEmail(1L));
+        assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
+    }
+
+    @Test
+    void sendPasswordEmail_reportsKeycloakSmtpFailure() {
+        User user = new User();
+        user.setId(1L);
+        user.setUsername("alice");
+        user.setEmail("alice@example.com");
+        user.setProviderUserId("kc-1");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        RealmResource realmResource = mock(RealmResource.class);
+        UsersResource usersResource = mock(UsersResource.class);
+        org.keycloak.admin.client.resource.UserResource userResource = mock(
+                org.keycloak.admin.client.resource.UserResource.class);
+        when(keycloakAdminClient.realm("test-realm")).thenReturn(realmResource);
+        when(realmResource.users()).thenReturn(usersResource);
+        when(usersResource.get("kc-1")).thenReturn(userResource);
+        doThrow(new jakarta.ws.rs.InternalServerErrorException("Failed to send execute actions email"))
+                .when(userResource).executeActionsEmail(any(), any(), any(), any());
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> userService.sendPasswordEmail(1L));
+        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
+    }
+
+    @Test
+    void requireValidEmail_validatesPresenceAndFormat() {
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail(null));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("  "));
+        assertThrows(ResponseStatusException.class, () -> UserService.requireValidEmail("foo"));
+        assertDoesNotThrow(() -> UserService.requireValidEmail(" alice@example.com "));
+    }
+
+    @Test
     void delete_removesFromKeycloakAndDb() {
         // Arrange
         User user = new User();

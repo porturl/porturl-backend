@@ -277,33 +277,86 @@ public class UserService {
     /**
      * Asks Keycloak to email the user a link to set their password (UPDATE_PASSWORD action).
      * Failures (e.g. SMTP not configured for the realm) are logged but do not abort user creation;
-     * the email can be re-sent from the Keycloak admin console.
+     * the email can be re-sent via {@link #sendPasswordEmail(Long)}.
      */
     private void sendPasswordSetupEmail(String realm, String kcUserId, String username) {
+        try {
+            executePasswordEmail(realm, kcUserId);
+            log.info("Sent Keycloak password setup email to new user '{}'", username);
+        } catch (WebApplicationException e) {
+            log.warn("Failed to send Keycloak password setup email to user '{}' (status {}): {}. "
+                            + "Check the SMTP settings of realm '{}'.",
+                    username, e.getResponse() != null ? e.getResponse().getStatus() : "n/a",
+                    Optional.ofNullable(extractKeycloakError(e)).orElse(e.getMessage()), realm);
+        } catch (RuntimeException e) {
+            log.warn("Failed to send Keycloak password setup email to user '{}': {}", username, e.getMessage());
+        }
+    }
+
+    private void executePasswordEmail(String realm, String kcUserId) {
         PorturlProperties.Keycloak.PasswordSetupEmail config = properties.getKeycloak().getPasswordSetupEmail();
-        String clientId = normalizeBlank(config.getClientId());
-        String redirectUri = normalizeBlank(config.getRedirectUri());
+        String clientId = config != null ? normalizeBlank(config.getClientId()) : null;
+        String redirectUri = config != null ? normalizeBlank(config.getRedirectUri()) : null;
+        Integer lifespan = config != null ? config.getLifespan() : null;
         if (redirectUri != null && clientId == null) {
             log.warn("porturl.keycloak.password-setup-email.redirect-uri is set without a client-id; ignoring redirect");
             redirectUri = null;
         }
+        keycloakAdminClient.realm(realm).users().get(kcUserId)
+                .executeActionsEmail(clientId, redirectUri, lifespan, List.of(UPDATE_PASSWORD_ACTION));
+    }
+
+    /**
+     * (Re-)sends the Keycloak "set password" email to an existing user, e.g. when the user forgot their
+     * password or the original email went to a wrong address. Unlike the automatic email on creation,
+     * errors are reported to the caller and this works regardless of the {@code enabled} flag.
+     */
+    public void sendPasswordEmail(Long id) {
+        User user = findById(id);
+        if (normalizeBlank(user.getEmail()) == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "User has no email address");
+        }
+        String kcUserId = normalizeBlank(user.getProviderUserId());
+        if (kcUserId == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "User is not linked to a Keycloak account");
+        }
+        String realm = getRealm();
         try {
-            keycloakAdminClient.realm(realm).users().get(kcUserId)
-                    .executeActionsEmail(clientId, redirectUri, config.getLifespan(), List.of(UPDATE_PASSWORD_ACTION));
-            log.info("Sent Keycloak password setup email to new user '{}'", username);
+            executePasswordEmail(realm, kcUserId);
+            log.info("Sent Keycloak password email to user '{}'", user.getUsername());
         } catch (WebApplicationException e) {
-            String details = null;
-            try {
-                details = e.getResponse() != null ? e.getResponse().readEntity(String.class) : null;
-            } catch (Exception ignored) {
-                // Response body is only used for logging
+            int status = e.getResponse() != null ? e.getResponse().getStatus() : 502;
+            String detail = extractKeycloakError(e);
+            log.error("Failed to send Keycloak password email to user '{}'. Status: {}, Detail: {}",
+                    user.getUsername(), status, detail, e);
+            if (status == 404) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in Keycloak", e);
             }
-            log.warn("Failed to send Keycloak password setup email to user '{}' (status {}): {}. "
-                            + "Check the SMTP settings of realm '{}'.",
-                    username, e.getResponse() != null ? e.getResponse().getStatus() : "n/a",
-                    details != null ? details : e.getMessage(), realm);
-        } catch (RuntimeException e) {
-            log.warn("Failed to send Keycloak password setup email to user '{}': {}", username, e.getMessage());
+            if (status == 400) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Keycloak rejected the email request" + (detail != null ? ": " + detail : ""), e);
+            }
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Keycloak could not send the email. Check the SMTP settings of realm '" + realm + "'.", e);
+        } catch (jakarta.ws.rs.ProcessingException e) {
+            log.error("Could not reach Keycloak to send password email to user '{}'", user.getUsername(), e);
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Could not reach Keycloak", e);
+        }
+    }
+
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+
+    /**
+     * Validates that a (non-blank, syntactically valid) email address is present. Used by the admin
+     * user endpoints, where an email is mandatory so the user can receive the password email.
+     */
+    public static void requireValidEmail(String email) {
+        String normalized = normalizeBlank(email);
+        if (normalized == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Email is required");
+        }
+        if (!EMAIL_PATTERN.matcher(normalized).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid email address");
         }
     }
 

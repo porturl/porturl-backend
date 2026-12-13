@@ -109,6 +109,7 @@ public class UserController extends BaseController implements UserApi {
     @PreAuthorize("hasAuthority('ROLE_ADMIN')")
     @Transactional
     public ResponseEntity<org.friesoft.porturl.dto.User> createUser(@RequestBody org.friesoft.porturl.dto.User user) {
+        UserService.requireValidEmail(user.getEmail());
         ResponseEntity<org.friesoft.porturl.dto.User> response = ResponseEntity.status(HttpStatus.CREATED)
                 .body(mapToDto(userService.save(user)));
         adminService.exportToFile();
@@ -126,10 +127,18 @@ public class UserController extends BaseController implements UserApi {
     @Transactional
     public ResponseEntity<org.friesoft.porturl.dto.User> updateUser(Long id,
             @RequestBody org.friesoft.porturl.dto.User user) {
+        UserService.requireValidEmail(user.getEmail());
         ResponseEntity<org.friesoft.porturl.dto.User> response = ResponseEntity
                 .ok(mapToDto(userService.update(id, user)));
         adminService.exportToFile();
         return response;
+    }
+
+    @Override
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    public ResponseEntity<Void> sendUserPasswordEmail(Long id) {
+        userService.sendPasswordEmail(id);
+        return ResponseEntity.noContent().build();
     }
 
     @Override

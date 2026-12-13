@@ -122,6 +122,7 @@ class UserControllerTest {
     void createUser_success() throws Exception {
         org.friesoft.porturl.dto.User req = new org.friesoft.porturl.dto.User();
         req.setUsername("newuser");
+        req.setEmail("newuser@example.com");
 
         User savedUser = new User();
         savedUser.setUsername("newuser");
@@ -135,6 +136,35 @@ class UserControllerTest {
                 .andExpect(status().isCreated());
 
         verify(adminService).exportToFile();
+    }
+
+    @Test
+    void createUser_withoutEmail_badRequest() throws Exception {
+        org.friesoft.porturl.dto.User req = new org.friesoft.porturl.dto.User();
+        req.setUsername("newuser");
+
+        mockMvc.perform(post("/api/users")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(req))
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .andExpect(status().isBadRequest());
+
+        verify(userService, never()).save(any());
+    }
+
+    @Test
+    void createUser_withInvalidEmail_badRequest() throws Exception {
+        org.friesoft.porturl.dto.User req = new org.friesoft.porturl.dto.User();
+        req.setUsername("newuser");
+        req.setEmail("not-an-email");
+
+        mockMvc.perform(post("/api/users")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(req))
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .andExpect(status().isBadRequest());
+
+        verify(userService, never()).save(any());
     }
 
     @Test
@@ -152,6 +182,7 @@ class UserControllerTest {
     void updateUser_success() throws Exception {
         org.friesoft.porturl.dto.User req = new org.friesoft.porturl.dto.User();
         req.setUsername("updated");
+        req.setEmail("updated@example.com");
 
         User updatedUser = new User();
         updatedUser.setUsername("updated");
@@ -165,6 +196,29 @@ class UserControllerTest {
                 .andExpect(status().isOk());
 
         verify(adminService).exportToFile();
+    }
+
+    @Test
+    void updateUser_withoutEmail_badRequest() throws Exception {
+        org.friesoft.porturl.dto.User req = new org.friesoft.porturl.dto.User();
+        req.setUsername("updated");
+
+        mockMvc.perform(put("/api/users/1")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(req))
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .andExpect(status().isBadRequest());
+
+        verify(userService, never()).update(any(), any());
+    }
+
+    @Test
+    void sendUserPasswordEmail_success() throws Exception {
+        mockMvc.perform(post("/api/users/1/password-email")
+                .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+                .andExpect(status().isNoContent());
+
+        verify(userService).sendPasswordEmail(1L);
     }
 
     @Test
