@@ -98,4 +98,28 @@ class CustomGrantedAuthoritiesExtractorTest {
                         && "Grace".equals(u.getFirstName())
                         && "Hopper".equals(u.getLastName())));
     }
+
+    @Test
+    void testExtractAuthorities_UsernameMatchWithExistingProviderId_DoesNotOverwriteBinding() {
+        when(jwt.getSubject()).thenReturn("sub-attacker");
+        when(jwt.getClaimAsString("preferred_username")).thenReturn("alice");
+        when(jwt.getClaimAsString("email")).thenReturn("alice@example.com");
+        when(jwt.getClaimAsString("given_name")).thenReturn("Alice");
+        when(jwt.getClaimAsString("family_name")).thenReturn("Smith");
+
+        User existing = new User();
+        existing.setUsername("alice");
+        existing.setProviderUserId("sub-original");
+        existing.setEmail("alice@example.com");
+
+        when(userRepository.findByProviderUserId("sub-attacker")).thenReturn(Optional.empty());
+        when(userRepository.findByUsername("alice")).thenReturn(Optional.of(existing));
+        when(jwt.getClaimAsMap("realm_access")).thenReturn(null);
+        when(jwt.getClaimAsMap("resource_access")).thenReturn(null);
+
+        extractor.extractAuthorities(jwt);
+
+        assertEquals("sub-original", existing.getProviderUserId());
+        verify(userRepository, never()).save(any());
+    }
 }

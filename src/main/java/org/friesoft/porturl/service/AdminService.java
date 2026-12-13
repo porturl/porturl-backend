@@ -455,7 +455,8 @@ public class AdminService {
     private org.friesoft.porturl.dto.User withResolvedProviderUserId(
             org.friesoft.porturl.dto.User source, User existing) {
         String resolved = UserService.normalizeBlank(existing.getProviderUserId());
-        if (resolved == null || resolved.equals(UserService.normalizeBlank(source.getProviderUserId()))) {
+        String incoming = UserService.normalizeBlank(source.getProviderUserId());
+        if (java.util.Objects.equals(resolved, incoming)) {
             return source;
         }
         org.friesoft.porturl.dto.User copy = new org.friesoft.porturl.dto.User();

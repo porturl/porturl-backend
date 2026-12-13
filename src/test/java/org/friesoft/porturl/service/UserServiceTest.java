@@ -58,6 +58,7 @@ class UserServiceTest {
                 masterKeycloakAdminClient,
                 properties);
         lenient().when(properties.getKeycloak().getRealm()).thenReturn("test-realm");
+        lenient().when(properties.getSecurity().isEnabled()).thenReturn(true);
     }
 
     private void mockSecurityContext(String name) {
@@ -535,11 +536,97 @@ class UserServiceTest {
             u.setId(42L);
             return u;
         });
-        when(userRepository.findById(42L)).thenReturn(Optional.empty());
+        when(userRepository.findCurrentIdentityById(42L)).thenReturn(Optional.empty());
 
         userService.save(dto);
 
         verify(userResource, never()).executeActionsEmail(any(), any(), any(), any());
+    }
+
+    @Test
+    void sendPasswordEmail_forbiddenWhenSecurityDisabled() {
+        when(properties.getSecurity().isEnabled()).thenReturn(false);
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> userService.sendPasswordEmail(1L));
+        assertEquals(HttpStatus.FORBIDDEN, ex.getStatusCode());
+        verifyNoInteractions(keycloakAdminClient);
+    }
+
+    @Test
+    void update_rejectsBindingProviderUserIdWhenUnlinked() {
+        User existing = new User();
+        existing.setId(1L);
+        existing.setUsername("alice");
+        existing.setEmail("alice@example.com");
+        existing.setProviderUserId(null);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(existing));
+
+        org.friesoft.porturl.dto.User dto = new org.friesoft.porturl.dto.User()
+                .username("alice")
+                .email("alice@example.com")
+                .providerUserId("kc-unverified");
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> userService.update(1L, dto));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void delete_failsWhenKeycloakRemovalFails() {
+        User user = new User();
+        user.setId(1L);
+        user.setUsername("alice");
+        user.setProviderUserId("uuid-123");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        org.keycloak.admin.client.resource.UserResource kcUserResource = mockKeycloakUserResource("uuid-123", null);
+        doThrow(new jakarta.ws.rs.InternalServerErrorException("KC down")).when(kcUserResource).remove();
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> userService.delete(1L));
+        assertEquals(HttpStatus.BAD_GATEWAY, ex.getStatusCode());
+        verify(userRepository, never()).delete(any());
+    }
+
+    @Test
+    void delete_proceedsLocallyWhenKeycloakReturnsNotFound() {
+        User user = new User();
+        user.setId(1L);
+        user.setUsername("alice");
+        user.setProviderUserId("uuid-123");
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+
+        org.keycloak.admin.client.resource.UserResource kcUserResource = mockKeycloakUserResource("uuid-123", null);
+        doThrow(new jakarta.ws.rs.NotFoundException("Already gone")).when(kcUserResource).remove();
+
+        userService.delete(1L);
+
+        verify(userRepository).delete(user);
+    }
+
+    @Test
+    void updateCurrentUser_nameEditPreservesKeycloakEmail() {
+        mockSecurityContext("kc-1");
+        User user = new User();
+        user.setId(1L);
+        user.setUsername("alice");
+        user.setEmail("old-local@example.com");
+        user.setFirstName("Old");
+        user.setProviderUserId("kc-1");
+        when(userRepository.findByProviderUserId("kc-1")).thenReturn(Optional.of(user));
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(userRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        org.keycloak.admin.client.resource.UserResource kcUserResource = mockKeycloakUserResource("kc-1", "admin-updated@example.com");
+
+        org.friesoft.porturl.dto.UserUpdateRequest request = new org.friesoft.porturl.dto.UserUpdateRequest();
+        request.setFirstName("New");
+
+        userService.updateCurrentUser(request);
+
+        verify(userRepository).flush();
+        verify(kcUserResource).update(argThat(rep ->
+                "New".equals(rep.getFirstName())
+                        && "admin-updated@example.com".equals(rep.getEmail())));
     }
 
     @Test

@@ -190,10 +190,12 @@ public class UserService {
 
     @org.springframework.transaction.annotation.Transactional
     public User updateCurrentUser(org.friesoft.porturl.dto.UserUpdateRequest request) {
-        User user = getCurrentUser();
-        ReentrantLock lock = lockForUser(user.getId());
+        User current = getCurrentUser();
+        ReentrantLock lock = lockForUser(current.getId());
         lock.lock();
         try {
+            // Re-read inside the lock so we never operate on a stale snapshot
+            User user = current.getId() != null ? findById(current.getId()) : current;
             String previousUsername = user.getUsername();
             String previousFirstName = user.getFirstName();
             String previousLastName = user.getLastName();
@@ -212,6 +214,7 @@ public class UserService {
                     || !Objects.equals(previousLastName, user.getLastName());
 
             User savedUser = userRepository.save(user);
+            userRepository.flush();
             if (keycloakFieldsChanged) {
                 syncUserAttributesToKeycloak(savedUser, previousUsername, false);
             }
@@ -322,9 +325,9 @@ public class UserService {
 
     /**
      * Asks Keycloak to email the user a link to set their password (UPDATE_PASSWORD action).
-     * Verifies the local record (when persisted with an ID) and Keycloak email still match before
-     * sending, under the per-user lock. Failures are logged without aborting user creation;
-     * the email can be re-sent via {@link #sendPasswordEmail(Long)}.
+     * Queries current committed DB state (bypassing Hibernate's L1 cache) and verifies the
+     * Keycloak email still matches before sending, under the per-user lock. Failures are logged
+     * without aborting user creation; the email can be re-sent via {@link #sendPasswordEmail(Long)}.
      */
     private void sendPasswordSetupEmail(
             Long savedUserId, String expectedEmail, String realm, String kcUserId, String username) {
@@ -332,7 +335,8 @@ public class UserService {
         lock.lock();
         try {
             if (savedUserId != null) {
-                Optional<User> currentLocal = userRepository.findById(savedUserId);
+                Optional<UserRepository.UserIdentityProjection> currentLocal =
+                        userRepository.findCurrentIdentityById(savedUserId);
                 if (currentLocal.isEmpty()
                         || !kcUserId.equals(normalizeBlank(currentLocal.get().getProviderUserId()))
                         || !expectedEmail.equalsIgnoreCase(normalizeBlank(currentLocal.get().getEmail()))) {
@@ -381,6 +385,10 @@ public class UserService {
      * errors are reported to the caller and this works regardless of the {@code enabled} flag.
      */
     public void sendPasswordEmail(Long id) {
+        if (!properties.getSecurity().isEnabled()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Password email endpoint is disabled when PortUrl security is disabled");
+        }
         ReentrantLock lock = lockForUser(id);
         lock.lock();
         try {
@@ -551,9 +559,9 @@ public class UserService {
 
             String existingProviderUserId = normalizeBlank(user.getProviderUserId());
             String requestedProviderUserId = normalizeBlank(userDto.getProviderUserId());
-            if (existingProviderUserId != null && requestedProviderUserId != null
-                    && !existingProviderUserId.equals(requestedProviderUserId)) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Provider user ID cannot be reassigned");
+            if (requestedProviderUserId != null && !requestedProviderUserId.equals(existingProviderUserId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Provider user ID cannot be set or reassigned through user update");
             }
 
             if (!Objects.equals(previousUsername, newUsername)) {
@@ -575,9 +583,6 @@ public class UserService {
             user.setEmail(newEmail);
             user.setFirstName(newFirstName);
             user.setLastName(newLastName);
-            if (existingProviderUserId == null && requestedProviderUserId != null) {
-                user.setProviderUserId(requestedProviderUserId);
-            }
             // Profile picture is stored in PortUrl only, never synced to Keycloak
             user.setImage(newImage);
 
@@ -588,6 +593,7 @@ public class UserService {
                     || !Objects.equals(previousLastName, newLastName);
 
             User savedUser = userRepository.save(user);
+            userRepository.flush();
 
             if (keycloakFieldsChanged) {
                 syncUserAttributesToKeycloak(savedUser, previousUsername, emailChanged);
@@ -810,10 +816,10 @@ public class UserService {
     private void applyIdentityFields(UserRepresentation kcUser, User savedUser, boolean emailChanged) {
         kcUser.setUsername(savedUser.getUsername());
         // Pass empty string instead of null so Jackson NON_NULL serialization still sends the key to clear attributes in Keycloak
-        kcUser.setEmail(savedUser.getEmail() != null ? savedUser.getEmail() : "");
         kcUser.setFirstName(savedUser.getFirstName() != null ? savedUser.getFirstName() : "");
         kcUser.setLastName(savedUser.getLastName() != null ? savedUser.getLastName() : "");
         if (emailChanged) {
+            kcUser.setEmail(savedUser.getEmail() != null ? savedUser.getEmail() : "");
             kcUser.setEmailVerified(savedUser.getEmail() != null);
         }
     }
@@ -835,13 +841,26 @@ public class UserService {
         try {
             User user = findById(id);
 
-            // 1. Delete from Keycloak
-            if (user.getProviderUserId() != null) {
+            // 1. Delete from Keycloak (treat 404 as already removed; fail on other errors so
+            //    the remote account isn't orphaned and re-synced with credential-reset capability)
+            if (user.getProviderUserId() != null && !user.getProviderUserId().isBlank()) {
+                String realm = getRealm();
                 try {
-                    String realm = getRealm();
                     keycloakAdminClient.realm(realm).users().get(user.getProviderUserId()).remove();
-                } catch (Exception e) {
-                    log.warn("Failed to remove user '{}' from Keycloak: {}", user.getUsername(), e.getMessage());
+                } catch (WebApplicationException e) {
+                    int status = e.getResponse() != null ? e.getResponse().getStatus() : 502;
+                    if (status == 404) {
+                        log.info("User '{}' already absent in Keycloak; proceeding with local deletion", user.getUsername());
+                    } else {
+                        log.error("Failed to remove user '{}' from Keycloak (status {}): {}",
+                                user.getUsername(), status, extractKeycloakError(e), e);
+                        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                                "Failed to remove user from Keycloak", e);
+                    }
+                } catch (jakarta.ws.rs.ProcessingException e) {
+                    log.error("Could not reach Keycloak to remove user '{}'", user.getUsername(), e);
+                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                            "Failed to remove user from Keycloak", e);
                 }
             }
 
