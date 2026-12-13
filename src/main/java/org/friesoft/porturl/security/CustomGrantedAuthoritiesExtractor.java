@@ -1,9 +1,11 @@
 package org.friesoft.porturl.security;
 
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 import org.friesoft.porturl.entities.User;
 import org.friesoft.porturl.repositories.UserRepository;
+import org.friesoft.porturl.service.UserService;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 @Component
+@Slf4j
 public class CustomGrantedAuthoritiesExtractor {
 
     private final UserRepository userRepository;
@@ -28,9 +31,9 @@ public class CustomGrantedAuthoritiesExtractor {
     @Transactional
     public synchronized Collection<GrantedAuthority> extractAuthorities(Jwt jwt) {
         String providerUserId = jwt.getSubject();
-        String email = org.friesoft.porturl.service.UserService.normalizeBlank(jwt.getClaimAsString("email"));
-        String firstName = org.friesoft.porturl.service.UserService.normalizeBlank(jwt.getClaimAsString("given_name"));
-        String lastName = org.friesoft.porturl.service.UserService.normalizeBlank(jwt.getClaimAsString("family_name"));
+        String email = UserService.normalizeBlank(jwt.getClaimAsString("email"));
+        String firstName = UserService.normalizeBlank(jwt.getClaimAsString("given_name"));
+        String lastName = UserService.normalizeBlank(jwt.getClaimAsString("family_name"));
         String username = jwt.getClaimAsString("preferred_username");
         if (username == null) {
             username = email;
@@ -43,6 +46,12 @@ public class CustomGrantedAuthoritiesExtractor {
 
         userRepository.findByProviderUserId(providerUserId)
                 .or(() -> userRepository.findByUsername(finalUsername).map(user -> {
+                    String existingProviderId = UserService.normalizeBlank(user.getProviderUserId());
+                    if (existingProviderId != null && !existingProviderId.equals(providerUserId)) {
+                        log.warn("Username '{}' is already linked to a different Keycloak subject; refusing to overwrite existing providerUserId",
+                                finalUsername);
+                        return user;
+                    }
                     user.setProviderUserId(providerUserId);
                     if (user.getEmail() == null && email != null) {
                         user.setEmail(email);

@@ -419,21 +419,24 @@ public class AdminService {
                     }
 
                     existingUser.ifPresentOrElse(
-                        user -> userService.update(user.getId(), userDto),
-                        () -> userService.save(userDto)
+                        user -> userService.update(user.getId(), withResolvedProviderUserId(userDto, user)),
+                        () -> userService.save(userDto, false)
                     );
                 }
             }
 
             userRepository.findAll().forEach(user -> {
                 if (!usersInYaml.contains(user.getUsername()) && (creator == null || !user.getUsername().equals(creator.getUsername()))) {
-                    boolean isAdmin = userService.getUserRoles(user.getId()).stream()
-                        .anyMatch(r -> r.equalsIgnoreCase("admin") || r.equalsIgnoreCase("role_admin") || r.startsWith("ROLE_ADMIN"));
-
-                    if (!isAdmin) {
-                        userService.delete(user.getId());
-                    } else {
-                        log.warn("Skipping automatic removal of admin user: {}", user.getUsername());
+                    try {
+                        boolean isAdmin = isAdminUserOrMissingInKeycloak(user.getId());
+                        if (!isAdmin) {
+                            userService.delete(user.getId());
+                        } else {
+                            log.warn("Skipping automatic removal of admin user: {}", user.getUsername());
+                        }
+                    } catch (Exception e) {
+                        log.error("Failed to remove user '{}' during sync; keeping local record for retry: {}",
+                                user.getUsername(), e.getMessage());
                     }
                 }
             });
@@ -450,6 +453,37 @@ public class AdminService {
         } finally {
             this.isSyncing = false;
         }
+    }
+
+    private boolean isAdminUserOrMissingInKeycloak(Long userId) {
+        try {
+            return userService.getUserRoles(userId).stream()
+                    .anyMatch(r -> r.equalsIgnoreCase("admin") || r.equalsIgnoreCase("role_admin")
+                            || r.startsWith("ROLE_ADMIN"));
+        } catch (jakarta.ws.rs.WebApplicationException e) {
+            if (e.getResponse() != null && e.getResponse().getStatus() == 404) {
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    private org.friesoft.porturl.dto.User withResolvedProviderUserId(
+            org.friesoft.porturl.dto.User source, User existing) {
+        String resolved = UserService.normalizeBlank(existing.getProviderUserId());
+        String incoming = UserService.normalizeBlank(source.getProviderUserId());
+        if (java.util.Objects.equals(resolved, incoming)) {
+            return source;
+        }
+        org.friesoft.porturl.dto.User copy = new org.friesoft.porturl.dto.User();
+        copy.setId(source.getId());
+        copy.setUsername(source.getUsername());
+        copy.setEmail(source.getEmail());
+        copy.setFirstName(source.getFirstName());
+        copy.setLastName(source.getLastName());
+        copy.setProviderUserId(resolved);
+        copy.setImage(source.getImage());
+        return copy;
     }
 
     private BrandingExport mapBrandingToExport(BrandingSettings settings) {

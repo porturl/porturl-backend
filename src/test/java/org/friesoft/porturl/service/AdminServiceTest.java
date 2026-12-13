@@ -321,9 +321,60 @@ class AdminServiceTest {
         adminService.syncData(data, creator);
         assertFalse(adminService.isSyncing());
 
-        verify(userService).save(u1);
+        verify(userService).save(u1, false);
         verify(userService).update(2L, u2);
         verify(userService).delete(3L);
+    }
+
+    @Test
+    void syncData_preservesResolvedProviderUserIdWhenMatchedByUsername() {
+        ExportData data = new ExportData();
+        org.friesoft.porturl.dto.User yamlUser = new org.friesoft.porturl.dto.User();
+        yamlUser.setUsername("alice");
+        yamlUser.setEmail("alice@example.com");
+        yamlUser.setProviderUserId("stale-yaml-id");
+        data.setUsers(List.of(yamlUser));
+
+        User existing = new User();
+        existing.setId(5L);
+        existing.setUsername("alice");
+        existing.setProviderUserId("resolved-kc-id");
+
+        when(categoryRepository.findByOwnerIsNullOrderBySortOrderAscIdAsc()).thenReturn(List.of());
+        when(applicationRepository.findAll()).thenReturn(List.of());
+        when(userRepository.findAll()).thenReturn(List.of(existing));
+        when(userRepository.findByProviderUserId("stale-yaml-id")).thenReturn(Optional.empty());
+        when(userRepository.findByUsername("alice")).thenReturn(Optional.of(existing));
+
+        adminService.syncData(data, null);
+
+        verify(userService).update(eq(5L), argThat(dto -> "resolved-kc-id".equals(dto.getProviderUserId())));
+    }
+
+    @Test
+    void syncData_deletesMissingKeycloakUserAndIsolatesOtherDeletionFailures() {
+        ExportData data = new ExportData();
+        data.setUsers(List.of());
+
+        User missingInKc = new User();
+        missingInKc.setId(10L);
+        missingInKc.setUsername("gone-in-kc");
+
+        User failingDelete = new User();
+        failingDelete.setId(11L);
+        failingDelete.setUsername("kc-error-user");
+
+        when(categoryRepository.findByOwnerIsNullOrderBySortOrderAscIdAsc()).thenReturn(List.of());
+        when(applicationRepository.findAll()).thenReturn(List.of());
+        when(userRepository.findAll()).thenReturn(List.of(missingInKc, failingDelete));
+
+        when(userService.getUserRoles(10L)).thenThrow(new jakarta.ws.rs.NotFoundException("Not found"));
+        when(userService.getUserRoles(11L)).thenThrow(new jakarta.ws.rs.InternalServerErrorException("KC down"));
+
+        assertDoesNotThrow(() -> adminService.syncData(data, null));
+
+        verify(userService).delete(10L);
+        verify(userService, never()).delete(11L);
     }
 
     @Test

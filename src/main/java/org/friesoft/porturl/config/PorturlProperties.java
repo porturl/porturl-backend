@@ -77,12 +77,31 @@ public class PorturlProperties {
         @NestedConfigurationProperty
         private Admin crossRealm = new Admin();
 
+        @NestedConfigurationProperty
+        private PasswordSetupEmail passwordSetupEmail = new PasswordSetupEmail();
+
         @Data
         public static class Admin {
             private String serverUrl;
             private String realm;
             private String clientId;
             private String clientSecret;
+        }
+
+        /**
+         * Controls the Keycloak "execute actions" email (UPDATE_PASSWORD) sent to users
+         * created through PortUrl so they can set their own password.
+         */
+        @Data
+        public static class PasswordSetupEmail {
+            /** Whether newly created users receive a password setup email from Keycloak. */
+            private boolean enabled = true;
+            /** Optional Keycloak client id used for the redirect after the password has been set. */
+            private String clientId;
+            /** Optional redirect URI after the password has been set (requires {@link #clientId}). */
+            private String redirectUri;
+            /** Optional link lifespan in seconds. When unset, the realm's default is used. */
+            private Integer lifespan;
         }
     }
 }
