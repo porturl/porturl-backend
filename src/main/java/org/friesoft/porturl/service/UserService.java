@@ -246,12 +246,7 @@ public class UserService {
             }
         }
 
-        // Only newly created users get the email; pre-existing Keycloak accounts keep their credentials
-        if (createdInKeycloak && sendPasswordSetupEmail) {
-            sendPasswordSetupEmail(realm, kcUser.getId(), username);
-        }
-
-        // 2. Create in local DB
+        // 2. Create in local DB before sending the setup email so a DB failure does not emit an email
         User user = new User();
         user.setUsername(username);
         user.setEmail(email);
@@ -259,7 +254,14 @@ public class UserService {
         user.setLastName(lastName != null ? lastName : normalizeBlank(kcUser.getLastName()));
         user.setProviderUserId(kcUser.getId());
         user.setImage(image);
-        return userRepository.save(user);
+        User savedUser = userRepository.save(user);
+
+        // Only newly created users get the email; pre-existing Keycloak accounts keep their credentials
+        if (createdInKeycloak && sendPasswordSetupEmail) {
+            sendPasswordSetupEmail(realm, kcUser.getId(), username);
+        }
+
+        return savedUser;
     }
 
     private boolean shouldSendPasswordSetupEmail(String email) {
@@ -281,7 +283,7 @@ public class UserService {
      */
     private void sendPasswordSetupEmail(String realm, String kcUserId, String username) {
         try {
-            executePasswordEmail(realm, kcUserId);
+            executePasswordEmail(keycloakAdminClient.realm(realm).users().get(kcUserId));
             log.info("Sent Keycloak password setup email to new user '{}'", username);
         } catch (WebApplicationException e) {
             log.warn("Failed to send Keycloak password setup email to user '{}' (status {}): {}. "
@@ -293,7 +295,7 @@ public class UserService {
         }
     }
 
-    private void executePasswordEmail(String realm, String kcUserId) {
+    private void executePasswordEmail(UserResource userResource) {
         PorturlProperties.Keycloak.PasswordSetupEmail config = properties.getKeycloak().getPasswordSetupEmail();
         String clientId = config != null ? normalizeBlank(config.getClientId()) : null;
         String redirectUri = config != null ? normalizeBlank(config.getRedirectUri()) : null;
@@ -302,8 +304,7 @@ public class UserService {
             log.warn("porturl.keycloak.password-setup-email.redirect-uri is set without a client-id; ignoring redirect");
             redirectUri = null;
         }
-        keycloakAdminClient.realm(realm).users().get(kcUserId)
-                .executeActionsEmail(clientId, redirectUri, lifespan, List.of(UPDATE_PASSWORD_ACTION));
+        userResource.executeActionsEmail(clientId, redirectUri, lifespan, List.of(UPDATE_PASSWORD_ACTION));
     }
 
     /**
@@ -313,7 +314,8 @@ public class UserService {
      */
     public void sendPasswordEmail(Long id) {
         User user = findById(id);
-        if (normalizeBlank(user.getEmail()) == null) {
+        String localEmail = normalizeBlank(user.getEmail());
+        if (localEmail == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "User has no email address");
         }
         String kcUserId = normalizeBlank(user.getProviderUserId());
@@ -322,7 +324,17 @@ public class UserService {
         }
         String realm = getRealm();
         try {
-            executePasswordEmail(realm, kcUserId);
+            UserResource userResource = keycloakAdminClient.realm(realm).users().get(kcUserId);
+            UserRepresentation kcUser = userResource.toRepresentation();
+            if (kcUser == null) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found in Keycloak");
+            }
+            String kcEmail = normalizeBlank(kcUser.getEmail());
+            if (kcEmail == null || !localEmail.equalsIgnoreCase(kcEmail)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Keycloak user email does not match PortUrl user email; save the user's email again before sending");
+            }
+            executePasswordEmail(userResource);
             log.info("Sent Keycloak password email to user '{}'", user.getUsername());
         } catch (WebApplicationException e) {
             int status = e.getResponse() != null ? e.getResponse().getStatus() : 502;
@@ -344,7 +356,8 @@ public class UserService {
         }
     }
 
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile(
+            "^(?:\"(?:[^\"\\\\\\r\\n]|\\\\.)+\"|[^\\s@\"]+)@[^\\s@]+\\.[^\\s@]+$");
 
     /**
      * Validates that a (non-blank, syntactically valid) email address is present. Used by the admin
@@ -456,6 +469,10 @@ public class UserService {
                                 + (detail != null ? ": " + detail : ""),
                         e);
             }
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Failed to sync user update to Keycloak", e);
+        } catch (jakarta.ws.rs.ProcessingException e) {
+            rollbackKeycloakUpdates(updatedRealms);
+            log.error("Could not reach Keycloak while syncing user update for '{}'", savedUser.getUsername(), e);
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Failed to sync user update to Keycloak", e);
         } catch (ResponseStatusException e) {
             rollbackKeycloakUpdates(updatedRealms);
