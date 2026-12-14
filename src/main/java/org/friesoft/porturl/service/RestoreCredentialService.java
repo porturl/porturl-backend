@@ -304,6 +304,7 @@ public class RestoreCredentialService {
         }
 
         User user = credential.getUser();
+        ensureSubjectBindingMatches(user, credential, null, now);
         ensureUserEnabledInKeycloak(user, credential, null, now);
 
         List<String> authorities = resolveCurrentAuthorities(user, credential.getRolesSnapshot());
@@ -340,6 +341,7 @@ public class RestoreCredentialService {
         RestoreCredential associatedCredential = validateAssociatedCredential(existing, now);
 
         User user = existing.getUser();
+        ensureSubjectBindingMatches(user, associatedCredential, existing, now);
         ensureUserEnabledInKeycloak(user, associatedCredential, existing, now);
 
         // Atomically consume the refresh token so concurrent requests cannot rotate the same token twice
@@ -354,6 +356,24 @@ public class RestoreCredentialService {
             credentialRepository.save(associatedCredential);
         }
         return issueRestoredSession(user, existing.getCredentialId(), authorities, now);
+    }
+
+    private void ensureSubjectBindingMatches(
+            User user,
+            @Nullable RestoreCredential credential,
+            @Nullable RestoreSessionToken sessionToken,
+            Instant now
+    ) {
+        if (credential == null) {
+            return;
+        }
+        String currentHandle = computeUserHandle(user);
+        if (!currentHandle.equals(credential.getUserHandle())) {
+            log.warn("Rejecting restore/refresh for credential {} due to subject binding mismatch on user {}",
+                    credential.getCredentialId(), user.getUsername());
+            revokeCredentialAndSession(credential, sessionToken, now);
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Restore credential subject binding mismatch");
+        }
     }
 
     @Nullable

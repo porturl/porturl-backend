@@ -765,6 +765,53 @@ class RestoreCredentialServiceTest {
         assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(siblingToken));
     }
 
+    @Test
+    void verifyAuthenticationAndRefresh_rejectsAndRevokesWhenUserSubjectRebound() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        JsonNode regOptions = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        String regChallenge = regOptions.get("challenge").asString();
+        String rpId = regOptions.get("rp").get("id").asString();
+        String userHandle = regOptions.get("user").get("id").asString();
+
+        KeyPair kp = generateEcKeyPair();
+        byte[] cred1Bytes = "rebind-auth-cred".getBytes(StandardCharsets.UTF_8);
+        String cred1B64 = WebAuthnRestoreVerifier.encodeBase64Url(cred1Bytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        service.verifyRegistration(buildRegistrationJson(cred1Bytes, regChallenge, origin, rpId, kp));
+
+        // Issue a refresh token before rebinding
+        String c1 = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse session = service.verifyAuthentication(
+                buildAuthenticationJson(cred1B64, c1, origin, rpId, userHandle, kp));
+
+        // Simulate local User row being rebound to a replacement Keycloak subject
+        testUser.setProviderUserId("kc-replacement-999");
+
+        // Refresh must fail with 401 and revoke the credential without querying Keycloak for replacement subject
+        String refreshToken = session.getRefreshToken();
+        ResponseStatusException refreshEx = assertThrows(ResponseStatusException.class,
+                () -> service.refreshRestoredSession(refreshToken));
+        assertEquals(401, refreshEx.getStatusCode().value());
+        assertTrue(storedCreds.get(cred1B64).isRevoked());
+        verify(usersResource, never()).get("kc-replacement-999");
+
+        // Fresh credential whose user's subject is rebound before authentication must also be rejected & revoked
+        testUser.setProviderUserId("kc-alice-123");
+        JsonNode reg2 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        byte[] cred2Bytes = "rebind-auth-cred-2".getBytes(StandardCharsets.UTF_8);
+        String cred2B64 = WebAuthnRestoreVerifier.encodeBase64Url(cred2Bytes);
+        service.verifyRegistration(buildRegistrationJson(cred2Bytes, reg2.get("challenge").asString(), origin, rpId, kp));
+
+        testUser.setProviderUserId("kc-replacement-999");
+        String c2 = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        String authJson2 = buildAuthenticationJson(cred2B64, c2, origin, rpId, reg2.get("user").get("id").asString(), kp);
+        ResponseStatusException authEx = assertThrows(ResponseStatusException.class,
+                () -> service.verifyAuthentication(authJson2));
+        assertEquals(401, authEx.getStatusCode().value());
+        assertTrue(storedCreds.get(cred2B64).isRevoked());
+        verify(usersResource, never()).get("kc-replacement-999");
+    }
+
     private KeyPair generateEcKeyPair() throws Exception {
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
         kpg.initialize(new ECGenParameterSpec("secp256r1"));
