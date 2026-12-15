@@ -29,7 +29,8 @@ porturl:
     allow-user-color-override: ${PORTURL_BRANDING_ALLOW_USER_COLOR_OVERRIDE:true}
   auth:
     restore-credentials:
-      enabled: ${PORTURL_RESTORE_CREDENTIALS_ENABLED:true}
+      # Defaults to true for persistent SQL storage and false for YAML (in-memory DB) storage
+      enabled: ${PORTURL_RESTORE_CREDENTIALS_ENABLED:}
       rp-id: ${PORTURL_RESTORE_CREDENTIALS_RP_ID:}
       rp-name: ${PORTURL_RESTORE_CREDENTIALS_RP_NAME:PortUrl}
       allowed-origins: ${PORTURL_RESTORE_CREDENTIALS_ALLOWED_ORIGINS:}

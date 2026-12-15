@@ -1271,6 +1271,107 @@ class RestoreCredentialServiceTest {
     }
 
     @Test
+    void yamlStorageMode_disablesRestoreCredentialsByDefaultUnlessExplicitlyEnabled() {
+        properties.getAuth().getRestoreCredentials().setEnabled(null);
+        properties.getStorage().setType(PorturlProperties.StorageType.YAML);
+        assertFalse(properties.isRestoreCredentialsEnabled());
+
+        ResponseStatusException disabled = assertThrows(ResponseStatusException.class,
+                () -> service.createAuthenticationOptions("portal.example.com"));
+        assertEquals(404, disabled.getStatusCode().value());
+
+        properties.getAuth().getRestoreCredentials().setEnabled(true);
+        assertTrue(properties.isRestoreCredentialsEnabled());
+        assertNotNull(service.createAuthenticationOptions("portal.example.com").getOptionsJson());
+    }
+
+    @Test
+    void revoke_overlappingRefreshConsumingTokenBeforeLockPreventsRevocation() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        when(userService.findCurrentUserOptional()).thenReturn(Optional.empty());
+
+        JsonNode regOpts = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        KeyPair kp = generateEcKeyPair();
+        byte[] credBytes = "overlap-race-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credBytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        String userHandle = regOpts.get("user").get("id").asString();
+        service.verifyRegistration(buildRegistrationJson(credBytes, regOpts.get("challenge").asString(), origin, "portal.example.com", kp));
+
+        String chal = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse initial = service.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, chal, origin, "portal.example.com", userHandle, kp));
+        String racingToken = initial.getRefreshToken();
+
+        // Simulate JPA L1 persistence-context staleness: findByTokenHash returns a detached/stale
+        // snapshot with revoked=false, while an overlapping refresh consumes the DB row before the
+        // credential lock is acquired (so markRevokedIfActive sees the updated DB state and returns 0).
+        RestoreSessionToken realToken = storedTokens.values().stream()
+                .filter(t -> t.getCredentialId().equals(credIdB64))
+                .findFirst().orElseThrow();
+        RestoreSessionToken staleCopy = new RestoreSessionToken();
+        staleCopy.setId(realToken.getId());
+        staleCopy.setUser(realToken.getUser());
+        staleCopy.setCredentialId(realToken.getCredentialId());
+        staleCopy.setEnrollmentId(realToken.getEnrollmentId());
+        staleCopy.setTokenHash(realToken.getTokenHash());
+        staleCopy.setRolesSnapshot(realToken.getRolesSnapshot());
+        staleCopy.setCreatedAt(realToken.getCreatedAt());
+        staleCopy.setExpiresAt(realToken.getExpiresAt());
+        staleCopy.setRevoked(false);
+
+        when(sessionTokenRepository.findByTokenHash(realToken.getTokenHash())).thenReturn(Optional.of(staleCopy));
+        // Concurrent refresh consumes realToken in the DB right before revoke acquires the credential lock
+        realToken.setRevoked(true);
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> service.revoke(credIdB64, racingToken));
+        assertEquals(403, ex.getStatusCode().value());
+        assertFalse(storedCreds.get(credIdB64).isRevoked(),
+                "Overlapping revoke with stale L1 token snapshot must not revoke active credential");
+    }
+
+    @Test
+    void revoke_restoredSessionJwtCanOnlyRevokeOwnCredentialNotSiblingDevice() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        when(userService.findCurrentUserOptional()).thenReturn(Optional.of(testUser));
+
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        KeyPair kp1 = generateEcKeyPair();
+        byte[] cred1Bytes = "device-1-cred".getBytes(StandardCharsets.UTF_8);
+        String cred1Id = WebAuthnRestoreVerifier.encodeBase64Url(cred1Bytes);
+        JsonNode reg1 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        service.verifyRegistration(buildRegistrationJson(cred1Bytes, reg1.get("challenge").asString(), origin, "portal.example.com", kp1));
+
+        KeyPair kp2 = generateEcKeyPair();
+        byte[] cred2Bytes = "device-2-cred".getBytes(StandardCharsets.UTF_8);
+        String cred2Id = WebAuthnRestoreVerifier.encodeBase64Url(cred2Bytes);
+        JsonNode reg2 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        service.verifyRegistration(buildRegistrationJson(cred2Bytes, reg2.get("challenge").asString(), origin, "portal.example.com", kp2));
+
+        // Authenticate device 1 and verify minted JWT contains its own credentialId claim
+        String chal = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse session1 = service.verifyAuthentication(
+                buildAuthenticationJson(cred1Id, chal, origin, "portal.example.com", reg1.get("user").get("id").asString(), kp1));
+        Jwt decoded1 = sessionJwtService.getJwtDecoder().decode(session1.getAccessToken());
+        assertEquals(cred1Id, decoded1.getClaimAsString(RestoreSessionJwtService.CLAIM_CREDENTIAL_ID));
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(decoded1, List.of(new SimpleGrantedAuthority("ROLE_USER"))));
+
+        // Restored JWT from device 1 must NOT be allowed to revoke sibling device 2
+        ResponseStatusException forbidden = assertThrows(ResponseStatusException.class,
+                () -> service.revoke(cred2Id, null));
+        assertEquals(403, forbidden.getStatusCode().value());
+        assertFalse(storedCreds.get(cred2Id).isRevoked());
+
+        // Restored JWT from device 1 CAN revoke its own device 1 credential
+        service.revoke(cred1Id, null);
+        assertTrue(storedCreds.get(cred1Id).isRevoked());
+        assertFalse(storedCreds.get(cred2Id).isRevoked());
+    }
+
+    @Test
     void revoke_rejectsEmptyRequestWithBadRequest() {
         ResponseStatusException ex1 = assertThrows(ResponseStatusException.class,
                 () -> service.revoke(null, null));

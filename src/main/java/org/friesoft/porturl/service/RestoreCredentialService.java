@@ -724,18 +724,37 @@ public class RestoreCredentialService {
 
         Instant now = Instant.now();
         Optional<User> currentUser = findSubjectVerifiedCurrentUser();
+        boolean callerIsRestoredSession = isRestoreSessionJwtAuthenticated();
+        String callerScopedCredentialId = callerIsRestoredSession ? getRestoreSessionCredentialIdClaim() : null;
+        if (callerIsRestoredSession
+                && requestedCredentialId != null
+                && !requestedCredentialId.equals(callerScopedCredentialId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Restored session bearer token is only authorized to revoke its own restore credential"
+            );
+        }
         boolean credentialRevokedViaToken = false;
 
         if (normalizedRefreshToken != null) {
             String tokenHash = sha256Hex(normalizedRefreshToken);
             Optional<RestoreSessionToken> tokenOpt = sessionTokenRepository.findByTokenHash(tokenHash);
             if (tokenOpt.isPresent()) {
-                credentialRevokedViaToken = revokeUsingRefreshToken(tokenOpt.get(), requestedCredentialId, currentUser, now);
+                credentialRevokedViaToken = revokeUsingRefreshToken(
+                        tokenOpt.get(),
+                        requestedCredentialId,
+                        currentUser,
+                        callerIsRestoredSession,
+                        callerScopedCredentialId,
+                        now
+                );
             }
         }
 
         if (requestedCredentialId != null && !credentialRevokedViaToken && currentUser.isPresent()) {
-            revokeOwnedCredential(requestedCredentialId, currentUser.get(), now);
+            if (!callerIsRestoredSession || requestedCredentialId.equals(callerScopedCredentialId)) {
+                revokeOwnedCredential(requestedCredentialId, currentUser.get(), now);
+            }
         }
     }
 
@@ -743,11 +762,14 @@ public class RestoreCredentialService {
             RestoreSessionToken token,
             @Nullable String requestedCredentialId,
             Optional<User> currentUser,
+            boolean callerIsRestoredSession,
+            @Nullable String callerScopedCredentialId,
             Instant now
     ) {
         if (requestedCredentialId != null
                 && !requestedCredentialId.equals(token.getCredentialId())
-                && !isOwnedByCurrentUser(requestedCredentialId, currentUser)) {
+                && !isAuthorizedOwnerForCredential(
+                        requestedCredentialId, currentUser, callerIsRestoredSession, callerScopedCredentialId)) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
                     "Refresh token is not authorized to revoke the requested credential"
@@ -755,10 +777,10 @@ public class RestoreCredentialService {
         }
         if (token.getCredentialId() != null
                 && (requestedCredentialId == null || requestedCredentialId.equals(token.getCredentialId()))) {
-            return revokeMatchingCredentialForToken(token, requestedCredentialId, currentUser, now);
+            return revokeMatchingCredentialForToken(
+                    token, requestedCredentialId, currentUser, callerIsRestoredSession, callerScopedCredentialId, now);
         }
-        token.setRevoked(true);
-        sessionTokenRepository.save(token);
+        sessionTokenRepository.markRevokedIfActive(token.getId(), now);
         return false;
     }
 
@@ -766,15 +788,18 @@ public class RestoreCredentialService {
             RestoreSessionToken token,
             @Nullable String requestedCredentialId,
             Optional<User> currentUser,
+            boolean callerIsRestoredSession,
+            @Nullable String callerScopedCredentialId,
             Instant now
     ) {
         Optional<RestoreCredential> credOpt = credentialRepository.findByCredentialIdForUpdate(token.getCredentialId());
         if (credOpt.isPresent()) {
             RestoreCredential cred = credOpt.get();
-            boolean ownedByCurrentUser = currentUser.isPresent()
-                    && cred.getUser().getId().equals(currentUser.get().getId());
+            boolean authorizedOwner = currentUser.isPresent()
+                    && cred.getUser().getId().equals(currentUser.get().getId())
+                    && (!callerIsRestoredSession || cred.getCredentialId().equals(callerScopedCredentialId));
             if (!Objects.equals(cred.getEnrollmentId(), token.getEnrollmentId())) {
-                if (requestedCredentialId != null && !ownedByCurrentUser) {
+                if (requestedCredentialId != null && !authorizedOwner) {
                     throw new ResponseStatusException(
                             HttpStatus.FORBIDDEN,
                             "Refresh token is not authorized to revoke a superseded credential enrollment"
@@ -786,20 +811,37 @@ public class RestoreCredentialService {
                         token.getCredentialId(), token.getEnrollmentId());
                 return false;
             }
-            if (!cred.isRevoked() && (token.isRevoked() || !token.getExpiresAt().isAfter(now))) {
-                if (requestedCredentialId != null && !ownedByCurrentUser) {
-                    throw new ResponseStatusException(
-                            HttpStatus.FORBIDDEN,
-                            "Revoked or expired refresh token cannot revoke an active restore credential"
-                    );
+            if (!cred.isRevoked()) {
+                // Re-verify token liveness directly in the database under the credential lock
+                // (bypassing the JPA L1 persistence-context copy) so a token already consumed by
+                // an overlapping refresh cannot revoke the active enrollment and its successor.
+                int markedActive = sessionTokenRepository.markRevokedIfActive(token.getId(), now);
+                if (markedActive == 0) {
+                    if (requestedCredentialId != null && !authorizedOwner) {
+                        throw new ResponseStatusException(
+                                HttpStatus.FORBIDDEN,
+                                "Revoked or expired refresh token cannot revoke an active restore credential"
+                        );
+                    }
+                    return false;
                 }
+                token.setRevoked(true);
+                cred.setRevoked(true);
+                cred.setRevokedAt(now);
+                credentialRepository.save(cred);
+                sessionTokenRepository.revokeByCredentialIdAndEnrollmentId(
+                        token.getCredentialId(), token.getEnrollmentId());
+                return true;
+            }
+        } else {
+            int markedActive = sessionTokenRepository.markRevokedIfActive(token.getId(), now);
+            if (markedActive == 0) {
                 return false;
             }
-            cred.setRevoked(true);
-            cred.setRevokedAt(now);
-            credentialRepository.save(cred);
-        } else if (token.isRevoked() || !token.getExpiresAt().isAfter(now)) {
-            return false;
+            token.setRevoked(true);
+            sessionTokenRepository.revokeByCredentialIdAndEnrollmentId(
+                    token.getCredentialId(), token.getEnrollmentId());
+            return true;
         }
         token.setRevoked(true);
         sessionTokenRepository.save(token);
@@ -819,9 +861,19 @@ public class RestoreCredentialService {
         });
     }
 
-    private boolean isOwnedByCurrentUser(String credentialId, Optional<User> currentUser) {
-        return currentUser.isPresent()
-                && credentialRepository.findByCredentialId(credentialId)
+    private boolean isAuthorizedOwnerForCredential(
+            String credentialId,
+            Optional<User> currentUser,
+            boolean callerIsRestoredSession,
+            @Nullable String callerScopedCredentialId
+    ) {
+        if (currentUser.isEmpty()) {
+            return false;
+        }
+        if (callerIsRestoredSession && !credentialId.equals(callerScopedCredentialId)) {
+            return false;
+        }
+        return credentialRepository.findByCredentialId(credentialId)
                 .map(cred -> cred.getUser().getId().equals(currentUser.get().getId()))
                 .orElse(false);
     }
@@ -833,7 +885,7 @@ public class RestoreCredentialService {
             List<String> authorities,
             Instant now
     ) {
-        String accessToken = sessionJwtService.mintAccessToken(user, authorities);
+        String accessToken = sessionJwtService.mintAccessToken(user, authorities, credentialId);
         String rawRefreshToken = generateRandomBase64Url(32);
 
         RestoreSessionToken sessionToken = new RestoreSessionToken();
@@ -1029,21 +1081,37 @@ public class RestoreCredentialService {
     }
 
     private void ensureEnabled() {
-        if (!properties.getAuth().getRestoreCredentials().isEnabled()) {
+        if (!properties.isRestoreCredentialsEnabled()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Restore credentials are disabled");
         }
     }
 
     private void ensureKeycloakAuthenticated() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication instanceof JwtAuthenticationToken jwtAuth
-                && RestoreSessionJwtService.RESTORE_SESSION_ISSUER.equals(
-                        jwtAuth.getToken().getClaimAsString("iss"))) {
+        if (isRestoreSessionJwtAuthenticated()) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
                     "Restored sessions cannot enroll new restore credentials; sign in with Keycloak"
             );
         }
+    }
+
+    private boolean isRestoreSessionJwtAuthenticated() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication instanceof JwtAuthenticationToken jwtAuth
+                && RestoreSessionJwtService.RESTORE_SESSION_ISSUER.equals(
+                        jwtAuth.getToken().getClaimAsString("iss"));
+    }
+
+    @Nullable
+    private String getRestoreSessionCredentialIdClaim() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication instanceof JwtAuthenticationToken jwtAuth
+                && RestoreSessionJwtService.RESTORE_SESSION_ISSUER.equals(
+                        jwtAuth.getToken().getClaimAsString("iss"))) {
+            String cid = jwtAuth.getToken().getClaimAsString(RestoreSessionJwtService.CLAIM_CREDENTIAL_ID);
+            return (cid != null && !cid.isBlank()) ? cid : null;
+        }
+        return null;
     }
 
     private void requireAuthenticatedSubjectMatches(User user) {

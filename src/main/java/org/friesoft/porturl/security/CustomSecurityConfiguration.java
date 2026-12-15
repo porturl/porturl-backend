@@ -169,7 +169,7 @@ public JwtDecoder jwtDecoder() {
         }
 
         return token -> {
-            if (portUrlProperties.getAuth().getRestoreCredentials().isEnabled()) {
+            if (portUrlProperties.isRestoreCredentialsEnabled()) {
                 RestoreSessionJwtService restoreJwtService = restoreSessionJwtServiceProvider.getIfAvailable();
                 if (restoreJwtService != null && isRestoreSessionToken(token)) {
                     return restoreJwtService.getJwtDecoder().decode(token);

@@ -106,6 +106,19 @@ public class PorturlProperties {
         }
     }
 
+    /**
+     * Restore Credentials require persistent SQL storage for enrollment records, refresh tokens,
+     * and the signing key. When not explicitly configured, enable by default for SQL storage and
+     * disable for YAML storage (which uses an in-memory database).
+     */
+    public boolean isRestoreCredentialsEnabled() {
+        Boolean configured = auth.getRestoreCredentials().getEnabled();
+        if (configured != null) {
+            return configured;
+        }
+        return storage.getType() != StorageType.YAML;
+    }
+
     @Data
     public static class Auth {
         @NestedConfigurationProperty
@@ -113,7 +126,7 @@ public class PorturlProperties {
 
         @Data
         public static class RestoreCredentials {
-            private boolean enabled = true;
+            private Boolean enabled;
             private String rpId;
             private String rpName = "PortUrl";
             private List<String> allowedOrigins = List.of();

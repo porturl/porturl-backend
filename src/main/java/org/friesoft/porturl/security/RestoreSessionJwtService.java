@@ -53,6 +53,7 @@ public class RestoreSessionJwtService {
     public static final String CLAIM_TOKEN_TYPE = "token_type";
     public static final String TOKEN_TYPE_RESTORE_SESSION = "restore_session";
     public static final String CLAIM_AUTHORITIES = "porturl_authorities";
+    public static final String CLAIM_CREDENTIAL_ID = "porturl_restore_cid";
 
     private final RestoreSigningKeyRepository signingKeyRepository;
     private final PorturlProperties properties;
@@ -87,6 +88,10 @@ public class RestoreSessionJwtService {
     }
 
     public String mintAccessToken(User user, List<String> authorities) {
+        return mintAccessToken(user, authorities, null);
+    }
+
+    public String mintAccessToken(User user, List<String> authorities, @Nullable String credentialId) {
         try {
             ECKey signingKey = getOrCreateSigningKey();
             Instant now = Instant.now();
@@ -107,6 +112,9 @@ public class RestoreSessionJwtService {
                     .claim("preferred_username", user.getUsername())
                     .claim(CLAIM_AUTHORITIES, authorities != null ? authorities : List.of());
 
+            if (credentialId != null && !credentialId.isBlank()) {
+                claims.claim(CLAIM_CREDENTIAL_ID, credentialId);
+            }
             if (user.getEmail() != null) {
                 claims.claim("email", user.getEmail());
             }
