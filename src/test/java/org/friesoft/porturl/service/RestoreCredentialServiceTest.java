@@ -13,6 +13,7 @@ import org.friesoft.porturl.entities.User;
 import org.friesoft.porturl.repositories.RestoreCredentialRepository;
 import org.friesoft.porturl.repositories.RestoreSessionTokenRepository;
 import org.friesoft.porturl.repositories.RestoreSigningKeyRepository;
+import org.friesoft.porturl.repositories.UserRepository;
 import org.friesoft.porturl.security.RestoreSessionJwtService;
 import org.friesoft.porturl.security.WebAuthnRestoreVerifier;
 import org.junit.jupiter.api.AfterEach;
@@ -84,6 +85,8 @@ class RestoreCredentialServiceTest {
     @Mock
     private RestoreSigningKeyRepository signingKeyRepository;
     @Mock
+    private UserRepository userRepository;
+    @Mock
     private UserService userService;
     @Mock
     private Keycloak keycloakAdminClient;
@@ -123,6 +126,7 @@ class RestoreCredentialServiceTest {
         service = new RestoreCredentialService(
                 credentialRepository,
                 sessionTokenRepository,
+                userRepository,
                 userService,
                 verifier,
                 sessionJwtService,
@@ -161,6 +165,7 @@ class RestoreCredentialServiceTest {
         testUser.setFirstName("Alice");
         testUser.setLastName("Smith");
         testUser.setProviderUserId("kc-alice-123");
+        lenient().when(userRepository.findByIdForUpdate(any())).thenReturn(Optional.of(testUser));
 
         lenient().when(signingKeyRepository.findById(RestoreSigningKey.SINGLETON_ID))
                 .thenAnswer(_ -> Optional.ofNullable(storedSigningKey.get()));
@@ -187,6 +192,13 @@ class RestoreCredentialServiceTest {
                 Optional.ofNullable(storedCreds.get(inv.getArgument(0))));
         lenient().when(credentialRepository.findByCredentialIdForUpdate(any())).thenAnswer(inv ->
                 Optional.ofNullable(storedCreds.get(inv.getArgument(0))));
+        lenient().when(credentialRepository.findCredentialIdsByExpiresAtBefore(any())).thenAnswer(inv -> {
+            Instant cutoff = inv.getArgument(0);
+            return storedCreds.values().stream()
+                    .filter(c -> c.getExpiresAt().isBefore(cutoff))
+                    .map(RestoreCredential::getCredentialId)
+                    .toList();
+        });
         lenient().when(credentialRepository.findByUserIdAndRevokedFalseOrderByLastUsedAtAsc(any())).thenAnswer(inv -> {
             Long uid = inv.getArgument(0);
             return storedCreds.values().stream()
@@ -231,13 +243,15 @@ class RestoreCredentialServiceTest {
             }
             return count;
         });
-        lenient().when(sessionTokenRepository.revokeByCredentialIdAndEnrollmentGeneration(any(), anyLong())).thenAnswer(inv -> {
+        lenient().when(sessionTokenRepository.revokeByCredentialIdAndEnrollmentId(any(), any())).thenAnswer(inv -> {
             String cid = inv.getArgument(0);
-            long gen = inv.getArgument(1);
+            String enrollmentId = inv.getArgument(1);
             int count = 0;
             synchronized (storedTokens) {
                 for (RestoreSessionToken t : storedTokens.values()) {
-                    if (cid.equals(t.getCredentialId()) && t.getEnrollmentGeneration() == gen && !t.isRevoked()) {
+                    if (cid.equals(t.getCredentialId())
+                            && java.util.Objects.equals(t.getEnrollmentId(), enrollmentId)
+                            && !t.isRevoked()) {
                         t.setRevoked(true);
                         count++;
                     }
@@ -483,6 +497,7 @@ class RestoreCredentialServiceTest {
         RestoreCredentialService noKcService = new RestoreCredentialService(
                 credentialRepository,
                 sessionTokenRepository,
+                userRepository,
                 userService,
                 verifier,
                 sessionJwtService,
@@ -640,14 +655,22 @@ class RestoreCredentialServiceTest {
         RoleRepresentation clientRole = new RoleRepresentation();
         clientRole.setName("viewer");
         ClientMappingsRepresentation clientMappings = new ClientMappingsRepresentation();
+        clientMappings.setId("docs-app-uuid");
         clientMappings.setClient("docs-app");
         clientMappings.setMappings(List.of(clientRole));
+        RoleScopeResource docsScope = mock(RoleScopeResource.class);
+        when(roleMapping.clientLevel("docs-app-uuid")).thenReturn(docsScope);
+        when(docsScope.listEffective()).thenReturn(List.of(clientRole));
 
         RoleRepresentation otherClientRole = new RoleRepresentation();
         otherClientRole.setName("secret");
         ClientMappingsRepresentation otherClientMappings = new ClientMappingsRepresentation();
+        otherClientMappings.setId("other-client-uuid");
         otherClientMappings.setClient("other-client");
         otherClientMappings.setMappings(List.of(otherClientRole));
+        RoleScopeResource otherScope = mock(RoleScopeResource.class);
+        when(roleMapping.clientLevel("other-client-uuid")).thenReturn(otherScope);
+        when(otherScope.listEffective()).thenReturn(List.of(otherClientRole));
 
         MappingsRepresentation mappings = new MappingsRepresentation();
         mappings.setRealmMappings(List.of(userRole));
@@ -1026,7 +1049,7 @@ class RestoreCredentialServiceTest {
     }
 
     @Test
-    void reEnrollment_incrementsGenerationAndPreventsOldRefreshTokenFromRevokingReplacement() throws Exception {
+    void reEnrollmentAndReRegistrationAfterDeletion_assignFreshEnrollmentIdAndPreventOldTokenRevocation() throws Exception {
         when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
         when(userService.findCurrentUserOptional()).thenReturn(Optional.empty());
 
@@ -1035,44 +1058,165 @@ class RestoreCredentialServiceTest {
         String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credBytes);
         String origin = "android:apk-key-hash:porturlReleaseHash123";
 
-        // Enrollment generation 1
+        // Enrollment 1
         JsonNode reg1 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
         String userHandle = reg1.get("user").get("id").asString();
         service.verifyRegistration(buildRegistrationJson(credBytes, reg1.get("challenge").asString(), origin, "portal.example.com", kp));
-        assertEquals(1L, storedCreds.get(credIdB64).getEnrollmentGeneration());
+        String enrollmentId1 = storedCreds.get(credIdB64).getEnrollmentId();
+        assertNotNull(enrollmentId1);
 
         String c1 = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
         RestoredSessionResponse gen1Session = service.verifyAuthentication(
                 buildAuthenticationJson(credIdB64, c1, origin, "portal.example.com", userHandle, kp));
 
-        // Same user re-enrolls same credentialId -> generation 2, old tokens revoked
+        // Same user re-enrolls same credentialId in-place -> new enrollmentId, old tokens revoked
         JsonNode reg2 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
         service.verifyRegistration(buildRegistrationJson(credBytes, reg2.get("challenge").asString(), origin, "portal.example.com", kp));
-        assertEquals(2L, storedCreds.get(credIdB64).getEnrollmentGeneration());
+        String enrollmentId2 = storedCreds.get(credIdB64).getEnrollmentId();
+        assertNotEquals(enrollmentId1, enrollmentId2);
         assertFalse(storedCreds.get(credIdB64).isRevoked());
 
-        // Gen 1 refresh token cannot refresh
+        // Enrollment 1 refresh token cannot refresh
         String gen1RefreshToken = gen1Session.getRefreshToken();
         assertThrows(ResponseStatusException.class, () -> service.refreshRestoredSession(gen1RefreshToken));
 
-        // Authenticate under generation 2
+        // Authenticate under enrollment 2
         String c2 = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
         RestoredSessionResponse gen2Session = service.verifyAuthentication(
                 buildAuthenticationJson(credIdB64, c2, origin, "portal.example.com", userHandle, kp));
 
-        // Anonymous revoke with old gen 1 token only -> must NOT revoke gen 2 credential or gen 2 token
+        // Anonymous revoke with old enrollment 1 token only -> must NOT revoke enrollment 2 credential or token
         service.revoke(null, gen1RefreshToken);
         assertFalse(storedCreds.get(credIdB64).isRevoked());
 
-        // Anonymous revoke with explicit credentialId + old gen 1 token -> 403 Forbidden, gen 2 untouched
+        // Anonymous revoke with explicit credentialId + old enrollment 1 token -> 403 Forbidden
         ResponseStatusException forbidden = assertThrows(ResponseStatusException.class,
                 () -> service.revoke(credIdB64, gen1RefreshToken));
         assertEquals(403, forbidden.getStatusCode().value());
         assertFalse(storedCreds.get(credIdB64).isRevoked());
 
-        // Gen 2 refresh token still works
-        RestoredSessionResponse gen2Refreshed = service.refreshRestoredSession(gen2Session.getRefreshToken());
-        assertNotNull(gen2Refreshed.getAccessToken());
+        // Simulate eviction/deletion of the credential row and subsequent fresh registration of the SAME credentialId
+        storedCreds.remove(credIdB64);
+        JsonNode reg3 = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        service.verifyRegistration(buildRegistrationJson(credBytes, reg3.get("challenge").asString(), origin, "portal.example.com", kp));
+        String enrollmentId3 = storedCreds.get(credIdB64).getEnrollmentId();
+        assertNotEquals(enrollmentId1, enrollmentId3);
+        assertNotEquals(enrollmentId2, enrollmentId3);
+
+        // Neither enrollment 1 nor enrollment 2 refresh tokens can revoke the post-deletion replacement enrollment 3
+        String gen2RefreshToken = gen2Session.getRefreshToken();
+        ResponseStatusException forbiddenAfterDelete = assertThrows(ResponseStatusException.class,
+                () -> service.revoke(credIdB64, gen2RefreshToken));
+        assertEquals(403, forbiddenAfterDelete.getStatusCode().value());
+        service.revoke(null, gen2RefreshToken);
+        assertFalse(storedCreds.get(credIdB64).isRevoked());
+
+        // Enrollment 3 authenticates and refreshes cleanly
+        String c3 = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse gen3Session = service.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, c3, origin, "portal.example.com", userHandle, kp));
+        assertNotNull(service.refreshRestoredSession(gen3Session.getRefreshToken()).getAccessToken());
+    }
+
+    @Test
+    void resolveCurrentAuthorities_excludesDirectMappingsOmittedByEffectiveLookupAndReturns503OnClientNotFound() throws Exception {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        "kc-alice-123",
+                        "token",
+                        List.of(
+                                new SimpleGrantedAuthority("ROLE_ADMIN"),
+                                new SimpleGrantedAuthority("ROLE_USER"),
+                                new SimpleGrantedAuthority("APP_docs-app_viewer")
+                        )
+                )
+        );
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+
+        JsonNode regOpts = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        KeyPair kp = generateEcKeyPair();
+        byte[] credBytes = "effective-only-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credBytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        String userHandle = regOpts.get("user").get("id").asString();
+        service.verifyRegistration(buildRegistrationJson(credBytes, regOpts.get("challenge").asString(), origin, "portal.example.com", kp));
+
+        RoleMappingResource roleMapping = mock(RoleMappingResource.class);
+        RoleScopeResource realmLevel = mock(RoleScopeResource.class);
+        RoleScopeResource docsScope = mock(RoleScopeResource.class);
+        when(userResource.roles()).thenReturn(roleMapping);
+        when(roleMapping.realmLevel()).thenReturn(realmLevel);
+        when(roleMapping.clientLevel("docs-uuid")).thenReturn(docsScope);
+
+        // getAll() still includes stale direct grants (admin, viewer) that were removed before listEffective() ran
+        RoleRepresentation adminRole = new RoleRepresentation();
+        adminRole.setName("admin");
+        RoleRepresentation userRole = new RoleRepresentation();
+        userRole.setName("user");
+        RoleRepresentation viewerRole = new RoleRepresentation();
+        viewerRole.setName("viewer");
+
+        ClientMappingsRepresentation docsMapping = new ClientMappingsRepresentation();
+        docsMapping.setId("docs-uuid");
+        docsMapping.setClient("docs-app");
+        docsMapping.setMappings(List.of(viewerRole));
+
+        MappingsRepresentation staleDirectMappings = new MappingsRepresentation();
+        staleDirectMappings.setRealmMappings(List.of(adminRole, userRole));
+        staleDirectMappings.setClientMappings(Map.of("docs-app", docsMapping));
+        when(roleMapping.getAll()).thenReturn(staleDirectMappings);
+
+        // Effective lookups omit admin and viewer
+        when(realmLevel.listEffective()).thenReturn(List.of(userRole));
+        when(docsScope.listEffective()).thenReturn(List.of());
+
+        SecurityContextHolder.clearContext();
+        String c1 = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse session = service.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, c1, origin, "portal.example.com", userHandle, kp));
+        List<String> auths = sessionJwtService.getJwtDecoder().decode(session.getAccessToken())
+                .getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES);
+        assertEquals(List.of("ROLE_USER"), auths, "Stale direct mappings omitted by effective lookups must be excluded");
+
+        // If the client UUID disappears mid-request (NotFoundException from clientLevel().listEffective()),
+        // refresh must return 503 (not false 401 account-deleted) and leave refresh token unconsumed.
+        when(docsScope.listEffective()).thenThrow(new NotFoundException("Client deleted"));
+        String refreshToken = session.getRefreshToken();
+        ResponseStatusException client404Ex = assertThrows(ResponseStatusException.class,
+                () -> service.refreshRestoredSession(refreshToken));
+        assertEquals(503, client404Ex.getStatusCode().value());
+        assertFalse(storedCreds.get(credIdB64).isRevoked());
+
+        // Subsequent retry once client mapping is cleared succeeds with the same refresh token
+        MappingsRepresentation noClients = new MappingsRepresentation();
+        noClients.setRealmMappings(List.of(userRole));
+        noClients.setClientMappings(Map.of());
+        when(roleMapping.getAll()).thenReturn(noClients);
+        assertNotNull(service.refreshRestoredSession(refreshToken).getAccessToken());
+    }
+
+    @Test
+    void verifyAuthentication_rechecksExpiryAfterKeycloakLookup() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        JsonNode regOpts = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        KeyPair kp = generateEcKeyPair();
+        byte[] credBytes = "mid-lookup-expire-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credBytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        String userHandle = regOpts.get("user").get("id").asString();
+        service.verifyRegistration(buildRegistrationJson(credBytes, regOpts.get("challenge").asString(), origin, "portal.example.com", kp));
+
+        // Simulate credential expiring while Keycloak role lookup is in flight
+        when(defaultRealmLevel.listEffective()).thenAnswer(_ -> {
+            storedCreds.get(credIdB64).setExpiresAt(Instant.now().minusSeconds(1));
+            return List.of();
+        });
+
+        String chal = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        String authJson = buildAuthenticationJson(credIdB64, chal, origin, "portal.example.com", userHandle, kp);
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> service.verifyAuthentication(authJson));
+        assertEquals(401, ex.getStatusCode().value());
     }
 
     @Test

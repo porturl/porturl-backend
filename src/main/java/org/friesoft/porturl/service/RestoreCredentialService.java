@@ -11,6 +11,7 @@ import org.friesoft.porturl.entities.RestoreSessionToken;
 import org.friesoft.porturl.entities.User;
 import org.friesoft.porturl.repositories.RestoreCredentialRepository;
 import org.friesoft.porturl.repositories.RestoreSessionTokenRepository;
+import org.friesoft.porturl.repositories.UserRepository;
 import org.friesoft.porturl.security.RestoreSessionJwtService;
 import org.friesoft.porturl.security.WebAuthnRestoreVerifier;
 import org.keycloak.admin.client.Keycloak;
@@ -49,8 +50,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentMap;
 import java.util.regex.Pattern;
 
@@ -73,6 +76,7 @@ public class RestoreCredentialService {
 
     private final RestoreCredentialRepository credentialRepository;
     private final RestoreSessionTokenRepository sessionTokenRepository;
+    private final UserRepository userRepository;
     private final UserService userService;
     private final WebAuthnRestoreVerifier webAuthnVerifier;
     private final RestoreSessionJwtService sessionJwtService;
@@ -85,6 +89,7 @@ public class RestoreCredentialService {
     public RestoreCredentialService(
             RestoreCredentialRepository credentialRepository,
             RestoreSessionTokenRepository sessionTokenRepository,
+            UserRepository userRepository,
             UserService userService,
             WebAuthnRestoreVerifier webAuthnVerifier,
             RestoreSessionJwtService sessionJwtService,
@@ -95,6 +100,7 @@ public class RestoreCredentialService {
     ) {
         this.credentialRepository = credentialRepository;
         this.sessionTokenRepository = sessionTokenRepository;
+        this.userRepository = userRepository;
         this.userService = userService;
         this.webAuthnVerifier = webAuthnVerifier;
         this.sessionJwtService = sessionJwtService;
@@ -203,9 +209,12 @@ public class RestoreCredentialService {
         Instant expiresAt = now.plus(Duration.ofDays(Math.max(1,
                 properties.getAuth().getRestoreCredentials().getCredentialTtlDays())));
 
-        // Periodic opportunistic cleanup of expired credentials and their active session tokens
-        sessionTokenRepository.revokeTokensForExpiredCredentials(now);
-        credentialRepository.deleteByExpiresAtBefore(now);
+        // Lock the owning user row first to serialize concurrent registrations and cap enforcement.
+        userRepository.findByIdForUpdate(user.getId());
+
+        // Periodic opportunistic cleanup using credential-first locking so renewed credentials are retained
+        // and lock ordering matches assertion/refresh/revoke paths.
+        cleanupExpiredCredentials(now);
 
         RestoreCredential entity = credentialRepository.findByCredentialIdForUpdate(verified.credentialId())
                 .orElseGet(RestoreCredential::new);
@@ -213,13 +222,13 @@ public class RestoreCredentialService {
             if (!entity.getUser().getId().equals(user.getId())) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Credential ID already registered to another user");
             }
-            entity.setEnrollmentGeneration(entity.getEnrollmentGeneration() + 1L);
             sessionTokenRepository.revokeByCredentialId(verified.credentialId());
         }
 
         String enrollmentRolesJson = toJson(pending.authorities());
         entity.setUser(user);
         entity.setCredentialId(verified.credentialId());
+        entity.setEnrollmentId(UUID.randomUUID().toString());
         entity.setUserHandle(pending.userHandle());
         entity.setPublicKeySpki(verified.publicKeySpkiBase64Url());
         entity.setPublicKeyAlg(verified.publicKeyAlg());
@@ -238,7 +247,7 @@ public class RestoreCredentialService {
         entity.setRevokedAt(null);
 
         credentialRepository.save(entity);
-        enforceMaxCredentialsPerUser(user.getId());
+        enforceMaxCredentialsPerUser(user.getId(), verified.credentialId());
 
         log.info("Registered Restore Credential {} for user {}", verified.credentialId(), user.getUsername());
         RestoreCredentialRegistrationResponse response = new RestoreCredentialRegistrationResponse();
@@ -320,20 +329,26 @@ public class RestoreCredentialService {
 
         List<String> authorities = resolveCurrentAuthorities(user, effectiveEnrollmentSnapshot(credential, null));
 
+        // Recheck expiry after external Keycloak lookups so a credential that expired in-flight is not extended.
+        Instant postLookupNow = Instant.now();
+        if (credential.isRevoked() || !credential.getExpiresAt().isAfter(postLookupNow)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Restore credential is revoked or expired");
+        }
+
         credential.setSignCount(verified.newSignCount());
-        credential.setLastUsedAt(now);
-        credential.setExpiresAt(now.plus(Duration.ofDays(Math.max(1,
+        credential.setLastUsedAt(postLookupNow);
+        credential.setExpiresAt(postLookupNow.plus(Duration.ofDays(Math.max(1,
                 properties.getAuth().getRestoreCredentials().getCredentialTtlDays()))));
         credential.setRolesSnapshot(toJson(authorities));
         credentialRepository.save(credential);
 
-        sessionTokenRepository.deleteByExpiresAtBefore(now);
+        sessionTokenRepository.deleteByExpiresAtBefore(postLookupNow);
         RestoredSessionResponse sessionResponse = issueRestoredSession(
                 user,
                 credential.getCredentialId(),
-                credential.getEnrollmentGeneration(),
+                credential.getEnrollmentId(),
                 authorities,
-                now
+                postLookupNow
         );
         log.info("Restored session via Restore Credential {} for user {}", credential.getCredentialId(), user.getUsername());
         return sessionResponse;
@@ -365,8 +380,17 @@ public class RestoreCredentialService {
         // return a retryable 503 without burning the caller's refresh token.
         List<String> authorities = resolveCurrentAuthorities(user, effectiveEnrollmentSnapshot(associatedCredential, existing));
 
+        // Use a fresh timestamp at consumption time so a token or credential that expired during
+        // Keycloak lookups cannot be rotated.
+        Instant consumeNow = Instant.now();
+        if (associatedCredential != null && !associatedCredential.getExpiresAt().isAfter(consumeNow)) {
+            existing.setRevoked(true);
+            sessionTokenRepository.save(existing);
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Associated restore credential has expired");
+        }
+
         // Atomically consume the refresh token so concurrent requests cannot rotate the same token twice
-        int consumed = sessionTokenRepository.markRevokedIfActive(existing.getId(), now);
+        int consumed = sessionTokenRepository.markRevokedIfActive(existing.getId(), consumeNow);
         if (consumed == 0) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Refresh token has already been used or revoked");
         }
@@ -378,9 +402,9 @@ public class RestoreCredentialService {
         return issueRestoredSession(
                 user,
                 existing.getCredentialId(),
-                existing.getEnrollmentGeneration(),
+                existing.getEnrollmentId(),
                 authorities,
-                now
+                consumeNow
         );
     }
 
@@ -419,7 +443,7 @@ public class RestoreCredentialService {
             sessionTokenRepository.save(existing);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Associated restore credential has been revoked");
         }
-        if (credential.getEnrollmentGeneration() != existing.getEnrollmentGeneration()) {
+        if (!Objects.equals(credential.getEnrollmentId(), existing.getEnrollmentId())) {
             existing.setRevoked(true);
             sessionTokenRepository.save(existing);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Associated restore credential has been superseded");
@@ -493,7 +517,6 @@ public class RestoreCredentialService {
             }
             Set<String> activeInKeycloak = new LinkedHashSet<>();
             addNormalizedRealmRoles(activeInKeycloak, effectiveRealmRoles);
-            addNormalizedRealmRoles(activeInKeycloak, allMappings.getRealmMappings());
             Set<String> queriedClientUuids = new LinkedHashSet<>();
             addClientRoles(activeInKeycloak, allMappings.getClientMappings(), roleMapping, queriedClientUuids);
             addCompositeInheritedClientRoles(activeInKeycloak, enrollmentScope, realm, roleMapping, queriedClientUuids);
@@ -586,13 +609,9 @@ public class RestoreCredentialService {
             String clientId = (clientMapping.getClient() != null && !clientMapping.getClient().isBlank())
                     ? clientMapping.getClient()
                     : entry.getKey();
-            addClientRoleList(target, clientId, clientMapping.getMappings());
             if (clientMapping.getId() != null && !clientMapping.getId().isBlank()) {
                 queriedClientUuids.add(clientMapping.getId());
-                RoleScopeResource clientScope = roleMapping.clientLevel(clientMapping.getId());
-                if (clientScope != null) {
-                    addClientRoleList(target, clientId, clientScope.listEffective());
-                }
+                addClientRoleList(target, clientId, fetchEffectiveClientRoles(roleMapping, clientMapping.getId()));
             }
         }
     }
@@ -632,10 +651,23 @@ public class RestoreCredentialService {
             if (!relevant) {
                 continue;
             }
-            RoleScopeResource clientScope = roleMapping.clientLevel(client.getId());
-            if (clientScope != null) {
-                addClientRoleList(target, client.getClientId(), clientScope.listEffective());
-            }
+            addClientRoleList(target, client.getClientId(), fetchEffectiveClientRoles(roleMapping, client.getId()));
+        }
+    }
+
+    @Nullable
+    private static List<RoleRepresentation> fetchEffectiveClientRoles(
+            RoleMappingResource roleMapping,
+            String clientUuid
+    ) {
+        try {
+            RoleScopeResource clientScope = roleMapping.clientLevel(clientUuid);
+            return clientScope != null ? clientScope.listEffective() : null;
+        } catch (NotFoundException _) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Unable to resolve client roles from Keycloak"
+            );
         }
     }
 
@@ -739,7 +771,7 @@ public class RestoreCredentialService {
         Optional<RestoreCredential> credOpt = credentialRepository.findByCredentialIdForUpdate(token.getCredentialId());
         if (credOpt.isPresent()) {
             RestoreCredential cred = credOpt.get();
-            if (cred.getEnrollmentGeneration() != token.getEnrollmentGeneration()) {
+            if (!Objects.equals(cred.getEnrollmentId(), token.getEnrollmentId())) {
                 boolean ownedByCurrentUser = currentUser.isPresent()
                         && cred.getUser().getId().equals(currentUser.get().getId());
                 if (requestedCredentialId != null && !ownedByCurrentUser) {
@@ -750,8 +782,8 @@ public class RestoreCredentialService {
                 }
                 token.setRevoked(true);
                 sessionTokenRepository.save(token);
-                sessionTokenRepository.revokeByCredentialIdAndEnrollmentGeneration(
-                        token.getCredentialId(), token.getEnrollmentGeneration());
+                sessionTokenRepository.revokeByCredentialIdAndEnrollmentId(
+                        token.getCredentialId(), token.getEnrollmentId());
                 return false;
             }
             cred.setRevoked(true);
@@ -760,8 +792,8 @@ public class RestoreCredentialService {
         }
         token.setRevoked(true);
         sessionTokenRepository.save(token);
-        sessionTokenRepository.revokeByCredentialIdAndEnrollmentGeneration(
-                token.getCredentialId(), token.getEnrollmentGeneration());
+        sessionTokenRepository.revokeByCredentialIdAndEnrollmentId(
+                token.getCredentialId(), token.getEnrollmentId());
         return true;
     }
 
@@ -786,7 +818,7 @@ public class RestoreCredentialService {
     private RestoredSessionResponse issueRestoredSession(
             User user,
             String credentialId,
-            long enrollmentGeneration,
+            String enrollmentId,
             List<String> authorities,
             Instant now
     ) {
@@ -796,7 +828,7 @@ public class RestoreCredentialService {
         RestoreSessionToken sessionToken = new RestoreSessionToken();
         sessionToken.setUser(user);
         sessionToken.setCredentialId(credentialId);
-        sessionToken.setEnrollmentGeneration(enrollmentGeneration);
+        sessionToken.setEnrollmentId(enrollmentId != null ? enrollmentId : "");
         sessionToken.setTokenHash(sha256Hex(rawRefreshToken));
         sessionToken.setRolesSnapshot(toJson(authorities));
         sessionToken.setCreatedAt(now);
@@ -814,15 +846,43 @@ public class RestoreCredentialService {
         return response;
     }
 
-    private void enforceMaxCredentialsPerUser(Long userId) {
+    private void cleanupExpiredCredentials(Instant cutoff) {
+        List<String> expiredIds = credentialRepository.findCredentialIdsByExpiresAtBefore(cutoff);
+        if (expiredIds == null || expiredIds.isEmpty()) {
+            return;
+        }
+        List<String> sortedIds = expiredIds.stream().sorted().toList();
+        for (String expiredId : sortedIds) {
+            credentialRepository.findByCredentialIdForUpdate(expiredId).ifPresent(locked -> {
+                if (!locked.getExpiresAt().isAfter(Instant.now())) {
+                    sessionTokenRepository.revokeByCredentialId(locked.getCredentialId());
+                    credentialRepository.delete(locked);
+                }
+            });
+        }
+    }
+
+    private void enforceMaxCredentialsPerUser(Long userId, String keepCredentialId) {
         int max = Math.max(1, properties.getAuth().getRestoreCredentials().getMaxCredentialsPerUser());
         List<RestoreCredential> active = credentialRepository.findByUserIdAndRevokedFalseOrderByLastUsedAtAsc(userId);
         if (active.size() > max) {
-            int toDelete = active.size() - max;
-            for (int i = 0; i < toDelete; i++) {
-                RestoreCredential oldest = active.get(i);
-                sessionTokenRepository.revokeByCredentialId(oldest.getCredentialId());
-                credentialRepository.delete(oldest);
+            int remainingToEvict = active.size() - max;
+            for (RestoreCredential candidate : active) {
+                if (remainingToEvict <= 0) {
+                    break;
+                }
+                if (keepCredentialId.equals(candidate.getCredentialId())) {
+                    continue;
+                }
+                Optional<RestoreCredential> lockedOpt = credentialRepository.findByCredentialIdForUpdate(candidate.getCredentialId());
+                if (lockedOpt.isPresent()) {
+                    RestoreCredential locked = lockedOpt.get();
+                    if (!locked.isRevoked()) {
+                        sessionTokenRepository.revokeByCredentialId(locked.getCredentialId());
+                        credentialRepository.delete(locked);
+                        remainingToEvict--;
+                    }
+                }
             }
         }
     }

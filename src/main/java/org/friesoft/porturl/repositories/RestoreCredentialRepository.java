@@ -4,6 +4,7 @@ import jakarta.persistence.LockModeType;
 import org.friesoft.porturl.entities.RestoreCredential;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -21,5 +22,10 @@ public interface RestoreCredentialRepository extends JpaRepository<RestoreCreden
 
     List<RestoreCredential> findByUserIdAndRevokedFalseOrderByLastUsedAtAsc(Long userId);
 
-    void deleteByExpiresAtBefore(Instant cutoff);
+    @Query("SELECT c.credentialId FROM RestoreCredential c WHERE c.expiresAt < :cutoff")
+    List<String> findCredentialIdsByExpiresAtBefore(@Param("cutoff") Instant cutoff);
+
+    @Modifying
+    @Query("DELETE FROM RestoreCredential c WHERE c.expiresAt < :cutoff")
+    void deleteByExpiresAtBefore(@Param("cutoff") Instant cutoff);
 }

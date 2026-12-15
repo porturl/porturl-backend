@@ -22,10 +22,10 @@ public interface RestoreSessionTokenRepository extends JpaRepository<RestoreSess
     int revokeByCredentialId(@Param("credentialId") String credentialId);
 
     @Modifying
-    @Query("UPDATE RestoreSessionToken t SET t.revoked = true WHERE t.credentialId = :credentialId AND t.enrollmentGeneration = :generation AND t.revoked = false")
-    int revokeByCredentialIdAndEnrollmentGeneration(
+    @Query("UPDATE RestoreSessionToken t SET t.revoked = true WHERE t.credentialId = :credentialId AND t.enrollmentId = :enrollmentId AND t.revoked = false")
+    int revokeByCredentialIdAndEnrollmentId(
             @Param("credentialId") String credentialId,
-            @Param("generation") long generation
+            @Param("enrollmentId") String enrollmentId
     );
 
     @Modifying

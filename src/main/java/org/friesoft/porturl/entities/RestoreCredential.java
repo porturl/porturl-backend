@@ -56,8 +56,8 @@ public class RestoreCredential {
     @Column(name = "roles_snapshot", columnDefinition = "TEXT")
     private String rolesSnapshot;
 
-    @Column(name = "enrollment_generation", nullable = false)
-    private long enrollmentGeneration = 1L;
+    @Column(name = "enrollment_id", nullable = false, length = 64)
+    private String enrollmentId = java.util.UUID.randomUUID().toString();
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
