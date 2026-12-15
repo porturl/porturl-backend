@@ -855,7 +855,8 @@ public class RestoreCredentialService {
         for (String expiredId : sortedIds) {
             credentialRepository.findByCredentialIdForUpdate(expiredId).ifPresent(locked -> {
                 if (!locked.getExpiresAt().isAfter(Instant.now())) {
-                    sessionTokenRepository.revokeByCredentialId(locked.getCredentialId());
+                    sessionTokenRepository.revokeByCredentialIdAndEnrollmentId(
+                            locked.getCredentialId(), locked.getEnrollmentId());
                     credentialRepository.delete(locked);
                 }
             });
@@ -864,26 +865,30 @@ public class RestoreCredentialService {
 
     private void enforceMaxCredentialsPerUser(Long userId, String keepCredentialId) {
         int max = Math.max(1, properties.getAuth().getRestoreCredentials().getMaxCredentialsPerUser());
-        List<RestoreCredential> active = credentialRepository.findByUserIdAndRevokedFalseOrderByLastUsedAtAsc(userId);
-        if (active.size() > max) {
-            int remainingToEvict = active.size() - max;
-            for (RestoreCredential candidate : active) {
-                if (remainingToEvict <= 0) {
-                    break;
-                }
-                if (keepCredentialId.equals(candidate.getCredentialId())) {
-                    continue;
-                }
-                Optional<RestoreCredential> lockedOpt = credentialRepository.findByCredentialIdForUpdate(candidate.getCredentialId());
-                if (lockedOpt.isPresent()) {
-                    RestoreCredential locked = lockedOpt.get();
-                    if (!locked.isRevoked()) {
-                        sessionTokenRepository.revokeByCredentialId(locked.getCredentialId());
-                        credentialRepository.delete(locked);
-                        remainingToEvict--;
-                    }
-                }
+        // Lock all active credentials for this user in deterministic credentialId order so concurrent
+        // assertions cannot update lastUsedAt mid-eviction and another user's replacement credential
+        // can never be matched or deleted.
+        List<RestoreCredential> lockedActive = credentialRepository.findActiveByUserIdForUpdateOrderByCredentialIdAsc(userId);
+        if (lockedActive.size() <= max) {
+            return;
+        }
+        List<RestoreCredential> lruOrder = lockedActive.stream()
+                .filter(cred -> cred.getUser().getId().equals(userId) && !cred.isRevoked())
+                .sorted(java.util.Comparator.comparing(RestoreCredential::getLastUsedAt)
+                        .thenComparing(RestoreCredential::getCredentialId))
+                .toList();
+        int remainingToEvict = lruOrder.size() - max;
+        for (RestoreCredential candidate : lruOrder) {
+            if (remainingToEvict <= 0) {
+                break;
             }
+            if (keepCredentialId.equals(candidate.getCredentialId())) {
+                continue;
+            }
+            sessionTokenRepository.revokeByCredentialIdAndEnrollmentId(
+                    candidate.getCredentialId(), candidate.getEnrollmentId());
+            credentialRepository.delete(candidate);
+            remainingToEvict--;
         }
     }
 

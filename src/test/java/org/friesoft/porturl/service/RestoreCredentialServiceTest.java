@@ -206,6 +206,13 @@ class RestoreCredentialServiceTest {
                     .sorted(Comparator.comparing(RestoreCredential::getLastUsedAt))
                     .toList();
         });
+        lenient().when(credentialRepository.findActiveByUserIdForUpdateOrderByCredentialIdAsc(any())).thenAnswer(inv -> {
+            Long uid = inv.getArgument(0);
+            return storedCreds.values().stream()
+                    .filter(c -> !c.isRevoked() && c.getUser().getId().equals(uid))
+                    .sorted(Comparator.comparing(RestoreCredential::getCredentialId))
+                    .toList();
+        });
 
         lenient().when(sessionTokenRepository.save(any(RestoreSessionToken.class))).thenAnswer(inv -> {
             RestoreSessionToken t = inv.getArgument(0);

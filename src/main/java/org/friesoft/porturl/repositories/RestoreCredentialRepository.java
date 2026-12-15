@@ -22,6 +22,10 @@ public interface RestoreCredentialRepository extends JpaRepository<RestoreCreden
 
     List<RestoreCredential> findByUserIdAndRevokedFalseOrderByLastUsedAtAsc(Long userId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM RestoreCredential c WHERE c.user.id = :userId AND c.revoked = false ORDER BY c.credentialId ASC")
+    List<RestoreCredential> findActiveByUserIdForUpdateOrderByCredentialIdAsc(@Param("userId") Long userId);
+
     @Query("SELECT c.credentialId FROM RestoreCredential c WHERE c.expiresAt < :cutoff")
     List<String> findCredentialIdsByExpiresAtBefore(@Param("cutoff") Instant cutoff);
 
