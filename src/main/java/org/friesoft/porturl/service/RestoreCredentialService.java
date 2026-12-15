@@ -212,9 +212,9 @@ public class RestoreCredentialService {
         // Lock the owning user row first to serialize concurrent registrations and cap enforcement.
         userRepository.findByIdForUpdate(user.getId());
 
-        // Periodic opportunistic cleanup using credential-first locking so renewed credentials are retained
-        // and lock ordering matches assertion/refresh/revoke paths.
-        cleanupExpiredCredentials(now);
+        // Clean up expired credentials belonging only to this user so registrations for different
+        // users never acquire cross-user credential locks.
+        cleanupExpiredCredentialsForUser(user.getId(), now);
 
         RestoreCredential entity = credentialRepository.findByCredentialIdForUpdate(verified.credentialId())
                 .orElseGet(RestoreCredential::new);
@@ -771,9 +771,9 @@ public class RestoreCredentialService {
         Optional<RestoreCredential> credOpt = credentialRepository.findByCredentialIdForUpdate(token.getCredentialId());
         if (credOpt.isPresent()) {
             RestoreCredential cred = credOpt.get();
+            boolean ownedByCurrentUser = currentUser.isPresent()
+                    && cred.getUser().getId().equals(currentUser.get().getId());
             if (!Objects.equals(cred.getEnrollmentId(), token.getEnrollmentId())) {
-                boolean ownedByCurrentUser = currentUser.isPresent()
-                        && cred.getUser().getId().equals(currentUser.get().getId());
                 if (requestedCredentialId != null && !ownedByCurrentUser) {
                     throw new ResponseStatusException(
                             HttpStatus.FORBIDDEN,
@@ -786,9 +786,20 @@ public class RestoreCredentialService {
                         token.getCredentialId(), token.getEnrollmentId());
                 return false;
             }
+            if (!cred.isRevoked() && (token.isRevoked() || !token.getExpiresAt().isAfter(now))) {
+                if (requestedCredentialId != null && !ownedByCurrentUser) {
+                    throw new ResponseStatusException(
+                            HttpStatus.FORBIDDEN,
+                            "Revoked or expired refresh token cannot revoke an active restore credential"
+                    );
+                }
+                return false;
+            }
             cred.setRevoked(true);
             cred.setRevokedAt(now);
             credentialRepository.save(cred);
+        } else if (token.isRevoked() || !token.getExpiresAt().isAfter(now)) {
+            return false;
         }
         token.setRevoked(true);
         sessionTokenRepository.save(token);
@@ -846,15 +857,15 @@ public class RestoreCredentialService {
         return response;
     }
 
-    private void cleanupExpiredCredentials(Instant cutoff) {
-        List<String> expiredIds = credentialRepository.findCredentialIdsByExpiresAtBefore(cutoff);
+    private void cleanupExpiredCredentialsForUser(Long userId, Instant cutoff) {
+        List<String> expiredIds = credentialRepository.findCredentialIdsByUserIdAndExpiresAtBefore(userId, cutoff);
         if (expiredIds == null || expiredIds.isEmpty()) {
             return;
         }
         List<String> sortedIds = expiredIds.stream().sorted().toList();
         for (String expiredId : sortedIds) {
             credentialRepository.findByCredentialIdForUpdate(expiredId).ifPresent(locked -> {
-                if (!locked.getExpiresAt().isAfter(Instant.now())) {
+                if (locked.getUser().getId().equals(userId) && !locked.getExpiresAt().isAfter(Instant.now())) {
                     sessionTokenRepository.revokeByCredentialIdAndEnrollmentId(
                             locked.getCredentialId(), locked.getEnrollmentId());
                     credentialRepository.delete(locked);

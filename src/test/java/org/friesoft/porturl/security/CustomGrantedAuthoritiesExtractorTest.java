@@ -38,6 +38,7 @@ class CustomGrantedAuthoritiesExtractorTest {
     void setUp() {
         jsonMapper = new JsonMapper();
         extractor = new CustomGrantedAuthoritiesExtractor(userRepository, jsonMapper);
+        lenient().when(jwt.getClaimAsString("iss")).thenReturn(null);
     }
 
     @Test
@@ -126,10 +127,6 @@ class CustomGrantedAuthoritiesExtractorTest {
     @Test
     void testExtractAuthorities_RestoreSessionJwt() {
         when(jwt.getSubject()).thenReturn("sub-restored");
-        when(jwt.getClaimAsString("preferred_username")).thenReturn("alice");
-        when(jwt.getClaimAsString("email")).thenReturn("alice@example.com");
-        when(jwt.getClaimAsString("given_name")).thenReturn("Alice");
-        when(jwt.getClaimAsString("family_name")).thenReturn("Smith");
         when(jwt.getClaimAsString("iss")).thenReturn(RestoreSessionJwtService.RESTORE_SESSION_ISSUER);
         when(jwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES))
                 .thenReturn(List.of("ROLE_ADMIN", "APP_GRAFANA_ACCESS"));
@@ -142,6 +139,21 @@ class CustomGrantedAuthoritiesExtractorTest {
         Collection<GrantedAuthority> authorities = extractor.extractAuthorities(jwt);
         List<String> names = authorities.stream().map(GrantedAuthority::getAuthority).toList();
         assertEquals(List.of("ROLE_ADMIN", "APP_GRAFANA_ACCESS"), names);
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void testExtractAuthorities_RestoreSessionJwtRejectsDeletedUserWithoutProvisioning() {
+        when(jwt.getSubject()).thenReturn("sub-deleted");
+        when(jwt.getClaimAsString("iss")).thenReturn(RestoreSessionJwtService.RESTORE_SESSION_ISSUER);
+        when(userRepository.findByProviderUserId("sub-deleted")).thenReturn(Optional.empty());
+
+        assertThrows(
+                org.springframework.security.oauth2.server.resource.InvalidBearerTokenException.class,
+                () -> extractor.extractAuthorities(jwt)
+        );
+        verify(userRepository, never()).findByUsername(any());
+        verify(userRepository, never()).save(any());
     }
 
     @Test

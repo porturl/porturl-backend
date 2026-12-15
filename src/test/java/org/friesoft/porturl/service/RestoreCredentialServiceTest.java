@@ -192,6 +192,14 @@ class RestoreCredentialServiceTest {
                 Optional.ofNullable(storedCreds.get(inv.getArgument(0))));
         lenient().when(credentialRepository.findByCredentialIdForUpdate(any())).thenAnswer(inv ->
                 Optional.ofNullable(storedCreds.get(inv.getArgument(0))));
+        lenient().when(credentialRepository.findCredentialIdsByUserIdAndExpiresAtBefore(any(), any())).thenAnswer(inv -> {
+            Long uid = inv.getArgument(0);
+            Instant cutoff = inv.getArgument(1);
+            return storedCreds.values().stream()
+                    .filter(c -> c.getUser().getId().equals(uid) && c.getExpiresAt().isBefore(cutoff))
+                    .map(RestoreCredential::getCredentialId)
+                    .toList();
+        });
         lenient().when(credentialRepository.findCredentialIdsByExpiresAtBefore(any())).thenAnswer(inv -> {
             Instant cutoff = inv.getArgument(0);
             return storedCreds.values().stream()
@@ -1224,6 +1232,42 @@ class RestoreCredentialServiceTest {
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                 () -> service.verifyAuthentication(authJson));
         assertEquals(401, ex.getStatusCode().value());
+    }
+
+    @Test
+    void revoke_spentRotatedRefreshTokenCannotRevokeActiveEnrollment() throws Exception {
+        when(userService.getOrProvisionCurrentUser()).thenReturn(testUser);
+        when(userService.findCurrentUserOptional()).thenReturn(Optional.empty());
+
+        JsonNode regOpts = jsonMapper.readTree(service.createRegistrationOptions("portal.example.com").getOptionsJson());
+        KeyPair kp = generateEcKeyPair();
+        byte[] credBytes = "spent-token-cred".getBytes(StandardCharsets.UTF_8);
+        String credIdB64 = WebAuthnRestoreVerifier.encodeBase64Url(credBytes);
+        String origin = "android:apk-key-hash:porturlReleaseHash123";
+        String userHandle = regOpts.get("user").get("id").asString();
+        service.verifyRegistration(buildRegistrationJson(credBytes, regOpts.get("challenge").asString(), origin, "portal.example.com", kp));
+
+        String chal = jsonMapper.readTree(service.createAuthenticationOptions("portal.example.com").getOptionsJson()).get("challenge").asString();
+        RestoredSessionResponse initial = service.verifyAuthentication(
+                buildAuthenticationJson(credIdB64, chal, origin, "portal.example.com", userHandle, kp));
+        String spentToken = initial.getRefreshToken();
+
+        // Rotate refresh token so spentToken is now consumed/revoked
+        RestoredSessionResponse rotated = service.refreshRestoredSession(spentToken);
+        String liveToken = rotated.getRefreshToken();
+
+        // Anonymous revoke with spentToken alone must NOT revoke the active credential or liveToken
+        service.revoke(null, spentToken);
+        assertFalse(storedCreds.get(credIdB64).isRevoked());
+
+        // Anonymous revoke with explicit credentialId + spentToken -> 403 Forbidden
+        ResponseStatusException forbidden = assertThrows(ResponseStatusException.class,
+                () -> service.revoke(credIdB64, spentToken));
+        assertEquals(403, forbidden.getStatusCode().value());
+        assertFalse(storedCreds.get(credIdB64).isRevoked());
+
+        // Current live refresh token still works
+        assertNotNull(service.refreshRestoredSession(liveToken).getAccessToken());
     }
 
     @Test
