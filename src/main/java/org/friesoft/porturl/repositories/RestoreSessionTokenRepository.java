@@ -22,6 +22,13 @@ public interface RestoreSessionTokenRepository extends JpaRepository<RestoreSess
     int revokeByCredentialId(@Param("credentialId") String credentialId);
 
     @Modifying
+    @Query("UPDATE RestoreSessionToken t SET t.revoked = true WHERE t.credentialId = :credentialId AND t.enrollmentGeneration = :generation AND t.revoked = false")
+    int revokeByCredentialIdAndEnrollmentGeneration(
+            @Param("credentialId") String credentialId,
+            @Param("generation") long generation
+    );
+
+    @Modifying
     @Query("UPDATE RestoreSessionToken t SET t.revoked = true WHERE t.revoked = false AND t.credentialId IN (SELECT c.credentialId FROM RestoreCredential c WHERE c.expiresAt < :cutoff)")
     int revokeTokensForExpiredCredentials(@Param("cutoff") Instant cutoff);
 

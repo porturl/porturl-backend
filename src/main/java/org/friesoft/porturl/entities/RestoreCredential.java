@@ -50,8 +50,14 @@ public class RestoreCredential {
     @Column(name = "credential_type", nullable = false, length = 32)
     private String credentialType = TYPE_RESTORE_KEY;
 
+    @Column(name = "enrollment_roles_snapshot", columnDefinition = "TEXT")
+    private String enrollmentRolesSnapshot;
+
     @Column(name = "roles_snapshot", columnDefinition = "TEXT")
     private String rolesSnapshot;
+
+    @Column(name = "enrollment_generation", nullable = false)
+    private long enrollmentGeneration = 1L;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;

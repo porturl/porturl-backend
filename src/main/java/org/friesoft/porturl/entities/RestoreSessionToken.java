@@ -26,6 +26,9 @@ public class RestoreSessionToken {
     @Column(name = "credential_id", length = 512)
     private String credentialId;
 
+    @Column(name = "enrollment_generation", nullable = false)
+    private long enrollmentGeneration = 1L;
+
     @Column(name = "token_hash", nullable = false, unique = true, length = 128)
     private String tokenHash;
 
