@@ -8,7 +8,7 @@ versionsPlugin = "0.67.0"
 sonarqube = "7.6.0.18749"
 openapi-generator = "7.28.0"
 
-springdocOpenApi = "3.2.1"
+springdocOpenApi = "3.3.0"
 
 # Dependency Versions
 lombok = "1.18.48"
