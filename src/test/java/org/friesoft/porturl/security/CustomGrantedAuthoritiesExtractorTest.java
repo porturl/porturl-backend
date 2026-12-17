@@ -38,6 +38,7 @@ class CustomGrantedAuthoritiesExtractorTest {
     void setUp() {
         jsonMapper = new JsonMapper();
         extractor = new CustomGrantedAuthoritiesExtractor(userRepository, jsonMapper);
+        lenient().when(jwt.getClaimAsString("iss")).thenReturn(null);
     }
 
     @Test
@@ -121,5 +122,58 @@ class CustomGrantedAuthoritiesExtractorTest {
 
         assertEquals("sub-original", existing.getProviderUserId());
         verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void testExtractAuthorities_RestoreSessionJwt() {
+        when(jwt.getSubject()).thenReturn("sub-restored");
+        when(jwt.getClaimAsString("iss")).thenReturn(RestoreSessionJwtService.RESTORE_SESSION_ISSUER);
+        when(jwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES))
+                .thenReturn(List.of("ROLE_ADMIN", "APP_GRAFANA_ACCESS"));
+
+        User existing = new User();
+        existing.setUsername("alice");
+        existing.setProviderUserId("sub-restored");
+        when(userRepository.findByProviderUserId("sub-restored")).thenReturn(Optional.of(existing));
+
+        Collection<GrantedAuthority> authorities = extractor.extractAuthorities(jwt);
+        List<String> names = authorities.stream().map(GrantedAuthority::getAuthority).toList();
+        assertEquals(List.of("ROLE_ADMIN", "APP_GRAFANA_ACCESS"), names);
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void testExtractAuthorities_RestoreSessionJwtRejectsDeletedUserWithoutProvisioning() {
+        when(jwt.getSubject()).thenReturn("sub-deleted");
+        when(jwt.getClaimAsString("iss")).thenReturn(RestoreSessionJwtService.RESTORE_SESSION_ISSUER);
+        when(userRepository.findByProviderUserId("sub-deleted")).thenReturn(Optional.empty());
+
+        assertThrows(
+                org.springframework.security.oauth2.server.resource.InvalidBearerTokenException.class,
+                () -> extractor.extractAuthorities(jwt)
+        );
+        verify(userRepository, never()).findByUsername(any());
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void testExtractAuthorities_RealRestoreSessionJwtWithNonUrlIssuer() {
+        Jwt realJwt = Jwt.withTokenValue("eyJhbGciOiJFUzI1NiJ9.payload.sig")
+                .header("alg", "ES256")
+                .claim("iss", RestoreSessionJwtService.RESTORE_SESSION_ISSUER)
+                .claim("sub", "sub-real-restored")
+                .claim("preferred_username", "alice")
+                .claim("email", "alice@example.com")
+                .claim(RestoreSessionJwtService.CLAIM_AUTHORITIES, List.of("ROLE_USER", "APP_PORTURL_ACCESS", " "))
+                .build();
+
+        User existing = new User();
+        existing.setUsername("alice");
+        existing.setProviderUserId("sub-real-restored");
+        when(userRepository.findByProviderUserId("sub-real-restored")).thenReturn(Optional.of(existing));
+
+        Collection<GrantedAuthority> authorities = extractor.extractAuthorities(realJwt);
+        List<String> names = authorities.stream().map(GrantedAuthority::getAuthority).toList();
+        assertEquals(List.of("ROLE_USER", "APP_PORTURL_ACCESS"), names);
     }
 }

@@ -17,6 +17,7 @@ public class PorturlProperties {
     private Storage storage = new Storage();
     private CleanupProperties cleanup = new CleanupProperties();
     private Branding branding = new Branding();
+    private Auth auth = new Auth();
     
     @NestedConfigurationProperty
     private Keycloak keycloak = new Keycloak();
@@ -102,6 +103,37 @@ public class PorturlProperties {
             private String redirectUri;
             /** Optional link lifespan in seconds. When unset, the realm's default is used. */
             private Integer lifespan;
+        }
+    }
+
+    /**
+     * Restore Credentials require persistent SQL storage for enrollment records, refresh tokens,
+     * and the signing key. When not explicitly configured, enable by default for SQL storage and
+     * disable for YAML storage (which uses an in-memory database).
+     */
+    public boolean isRestoreCredentialsEnabled() {
+        Boolean configured = auth.getRestoreCredentials().getEnabled();
+        if (configured != null) {
+            return configured;
+        }
+        return storage.getType() != StorageType.YAML;
+    }
+
+    @Data
+    public static class Auth {
+        @NestedConfigurationProperty
+        private RestoreCredentials restoreCredentials = new RestoreCredentials();
+
+        @Data
+        public static class RestoreCredentials {
+            private Boolean enabled;
+            private String rpId;
+            private String rpName = "PortUrl";
+            private List<String> allowedOrigins = List.of();
+            private int credentialTtlDays = 180;
+            private int maxCredentialsPerUser = 10;
+            private long accessTokenTtlSeconds = 900;
+            private int refreshTokenTtlDays = 90;
         }
     }
 }

@@ -9,6 +9,7 @@ import org.friesoft.porturl.service.UserService;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +32,26 @@ public class CustomGrantedAuthoritiesExtractor {
     @Transactional
     public synchronized Collection<GrantedAuthority> extractAuthorities(Jwt jwt) {
         String providerUserId = jwt.getSubject();
+
+        // 0. Handle PortUrl Restore-Session bearers BEFORE any user provisioning so an unexpired
+        // restore JWT can never recreate an administratively deleted local account.
+        if (RestoreSessionJwtService.RESTORE_SESSION_ISSUER.equals(jwt.getClaimAsString("iss"))) {
+            if (providerUserId == null || providerUserId.isBlank()
+                    || userRepository.findByProviderUserId(providerUserId).isEmpty()) {
+                log.warn("Rejecting restore-session bearer for missing or deleted local user");
+                throw new InvalidBearerTokenException("Restored session user no longer exists");
+            }
+            List<GrantedAuthority> authorities = new java.util.ArrayList<>();
+            List<String> restoredAuthorities = jwt.getClaimAsStringList(RestoreSessionJwtService.CLAIM_AUTHORITIES);
+            if (restoredAuthorities != null) {
+                restoredAuthorities.stream()
+                        .filter(a -> a != null && !a.isBlank())
+                        .map(SimpleGrantedAuthority::new)
+                        .forEach(authorities::add);
+            }
+            return authorities;
+        }
+
         String email = UserService.normalizeBlank(jwt.getClaimAsString("email"));
         String firstName = UserService.normalizeBlank(jwt.getClaimAsString("given_name"));
         String lastName = UserService.normalizeBlank(jwt.getClaimAsString("family_name"));
