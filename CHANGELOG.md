@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.4](https://github.com/porturl/porturl-backend/compare/v0.12.3...v0.12.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **prod:** update dependency org.springframework.boot to v4.2.1 ([#287](https://github.com/porturl/porturl-backend/issues/287)) ([0faedeb](https://github.com/porturl/porturl-backend/commit/0faedeb8ed95d3cba104a65d22a738160d1fed15))
+* **prod:** update logback monorepo to v1.6.10 ([#289](https://github.com/porturl/porturl-backend/issues/289)) ([e5d8da1](https://github.com/porturl/porturl-backend/commit/e5d8da11d6ae0d7b64adf5fd7956d7b6258343e3))
+
 ## [0.12.3](https://github.com/porturl/porturl-backend/compare/v0.12.2...v0.12.3) (2026-12-10)
 
 
