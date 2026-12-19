@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.5](https://github.com/porturl/porturl-backend/compare/v0.12.4...v0.12.5) (2026-12-19)
+
+
+### Bug Fixes
+
+* **prod:** update dependency org.springframework.cloud:spring-cloud-dependencies to v2026.0.1 ([#288](https://github.com/porturl/porturl-backend/issues/288)) ([6f1edd3](https://github.com/porturl/porturl-backend/commit/6f1edd34c6ead87d153750583734256d3eae67f5))
+
 ## [0.12.4](https://github.com/porturl/porturl-backend/compare/v0.12.3...v0.12.4) (2026-12-18)
 
 
