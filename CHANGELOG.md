@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.13.0](https://github.com/porturl/porturl-backend/compare/v0.12.0...v0.13.0) (2026-12-19)
+
+
+### Features
+
+* add configurable instance branding with default color scheme ([ee24837](https://github.com/porturl/porturl-backend/commit/ee24837f6d72ccd31b61e85fc03b2306f801fb56))
+* add WebAuthn Relying Party for Android Restore Credentials ([#277](https://github.com/porturl/porturl-backend/issues/277)) ([ad0316d](https://github.com/porturl/porturl-backend/commit/ad0316d344eab08c68e04c544980bbab0cf0ebf8))
+* send Keycloak password setup email for new users and allow resending ([#278](https://github.com/porturl/porturl-backend/issues/278)) ([dc97264](https://github.com/porturl/porturl-backend/commit/dc972642df662b7b377ed08f088370f5398bcc6c))
+* support user profile editing, names, local avatars, and cross-realm sync ([a15ff0f](https://github.com/porturl/porturl-backend/commit/a15ff0f0d74fc5caf20ca2421add1abc790d2fc1))
+
+
+### Bug Fixes
+
+* **deps:** update dependency org.graalvm.buildtools.native to v1.1.21 ([#267](https://github.com/porturl/porturl-backend/issues/267)) ([68e9a84](https://github.com/porturl/porturl-backend/commit/68e9a8465465c2a28dc85daa465c32f10660a08d))
+* **deps:** update dependency org.springframework.boot to v4.2.1 ([#284](https://github.com/porturl/porturl-backend/issues/284)) ([a729baa](https://github.com/porturl/porturl-backend/commit/a729baae92d2557921f89b914fa85bdd6a2b7d13))
+* **deps:** update dependency org.springframework.cloud:spring-cloud-dependencies to v2026.0.1 ([#285](https://github.com/porturl/porturl-backend/issues/285)) ([8d9bac5](https://github.com/porturl/porturl-backend/commit/8d9bac5b9620f18048853b9efea23ab442076bc0))
+* **deps:** update gcr.io/distroless/base-debian13:nonroot docker digest to 90ec1ff ([#262](https://github.com/porturl/porturl-backend/issues/262)) ([524162d](https://github.com/porturl/porturl-backend/commit/524162dd3e968c0c95b9c8f1e9ed9d2d1087e0fc))
+* **deps:** update gcr.io/distroless/java25-debian13:nonroot docker digest to 1824306 ([#263](https://github.com/porturl/porturl-backend/issues/263)) ([ea8c5ec](https://github.com/porturl/porturl-backend/commit/ea8c5ec0d8a97e4516984065f75d694e0a0362d9))
+* **deps:** update github-actions ([#280](https://github.com/porturl/porturl-backend/issues/280)) ([4bfc9f7](https://github.com/porturl/porturl-backend/commit/4bfc9f7899b7e00a417d5d252ef5253cdd29ffda))
+* **deps:** update googleapis/release-please-action digest to 27f1e90 ([#283](https://github.com/porturl/porturl-backend/issues/283)) ([b17afcf](https://github.com/porturl/porturl-backend/commit/b17afcf3d1d4c1a417ec194408886f871e9f68f5))
+* **deps:** update googleapis/release-please-action digest to 668c1de ([#272](https://github.com/porturl/porturl-backend/issues/272)) ([2d47d2d](https://github.com/porturl/porturl-backend/commit/2d47d2df5d701d79ffcf6afb60a742f1b48e596e))
+* **deps:** update gradle to v9.9.4 ([#273](https://github.com/porturl/porturl-backend/issues/273)) ([1f4a8cb](https://github.com/porturl/porturl-backend/commit/1f4a8cb07b3bbbeec81c158a38cf9d394c1bda17))
+* **deps:** update logback monorepo to v1.6.10 ([#286](https://github.com/porturl/porturl-backend/issues/286)) ([163f9e2](https://github.com/porturl/porturl-backend/commit/163f9e2d7686340e5aa60b242d9e43a6e7696aa3))
+* **deps:** update springdocopenapi to v3.3.0 ([#281](https://github.com/porturl/porturl-backend/issues/281)) ([32484c0](https://github.com/porturl/porturl-backend/commit/32484c05b21560233a98e6f872d62a79e2644032))
+* provision cross-realm users and ensure access roles on role assignment ([58aa49b](https://github.com/porturl/porturl-backend/commit/58aa49bee00f3a4181bc95fae70cc654e7861b25))
+
 ## [0.12.0](https://github.com/porturl/porturl-backend/compare/v0.11.0...v0.12.0) (2026-12-08)
 
 
