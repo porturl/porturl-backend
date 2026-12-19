@@ -1,7 +1,7 @@
 [versions]
 # Plugin Versions
 springBoot = "4.2.1"
-springCloud = "2026.0.0"
+springCloud = "2026.0.1"
 springDependencyManagement = "1.1.7"
 graalvmBuildtools = "1.1.21"
 versionsPlugin = "0.67.0"
